@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -358,6 +359,7 @@ type state struct {
 	Notice   []string `json:"notice"`
 	Version  string   `json:"version"`
 	Hidden   bool     `json:"hidden"`
+	OS       string   `json:"os"`
 }
 
 type args struct {
@@ -374,6 +376,7 @@ type args struct {
 	Proxy    *profile.Proxy   `json:"proxy"`
 	Profile  *profile.Profile `json:"profile"`
 	Settings *Settings        `json:"settings"`
+	Data     string           `json:"data"`
 }
 
 const filterPPX = "Proxifier profile (*.ppx)|*.ppx"
@@ -388,7 +391,7 @@ func (a *App) Call(method string, raw []byte) (any, error) {
 	}
 	switch method {
 	case "state":
-		s := state{Snapshot: a.Eng.Snapshot(in.After), Running: a.Plat.Running(), Version: Version, Hidden: !a.Plat.Visible()}
+		s := state{Snapshot: a.Eng.Snapshot(in.After), Running: a.Plat.Running(), Version: Version, OS: runtime.GOOS, Hidden: !a.Plat.Visible()}
 		if s.Hidden {
 			s.Conns = []engine.ConnView{}
 		}
@@ -461,6 +464,36 @@ func (a *App) Call(method string, raw []byte) (any, error) {
 			return nil, err
 		}
 		return path, writeFile(path, b)
+	case "importData": // a file chosen in the browser
+		tmp, err := os.MkdirTemp("", "heroproxy-import")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		name := filepath.Base(strings.ReplaceAll(in.Name, `\`, "/"))
+		if validName(name) != nil {
+			name = "Imported.ppx"
+		}
+		path := filepath.Join(tmp, name)
+		if err := os.WriteFile(path, []byte(in.Data), 0o600); err != nil {
+			return nil, err
+		}
+		r, err := a.Import(path, in.Master)
+		if r.NeedMaster != "" {
+			r.NeedMaster = in.Name
+		}
+		return r, err
+	case "exportData":
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.locked != "" {
+			return nil, errors.New("unlock the profile first")
+		}
+		b, err := profile.Marshal(a.Eng.Profile(), a.keys())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"name": a.set.Current + ".ppx", "data": string(b)}, nil
 	case "checkUpdate":
 		return checkRelease()
 	case "updateProfile":

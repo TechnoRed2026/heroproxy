@@ -41,6 +41,7 @@ type Options struct {
 	HTTPProxies      bool   `json:"httpProxies"`
 	HandleDirect     bool   `json:"handleDirect"`
 	LeakPrevention   bool   `json:"leakPrevention"`
+	AntiWebRTC       bool   `json:"antiWebRTC"`
 	UDPMode          string `json:"udpMode"`
 	BlockNonA        bool   `json:"blockNonA"`
 	ConnLoopDetect   bool   `json:"connLoop"`
@@ -107,7 +108,7 @@ func New() *Profile {
 		Options: Options{
 			AutoDNS: true, Exclusions: "%ComputerName%; localhost; *.local",
 			Encryption: EncNone, UDPMode: UDPBypass, HandleDirect: true,
-			ConnLoopDetect: true, NameLoopDetect: true,
+			ConnLoopDetect: true, NameLoopDetect: true, AntiWebRTC: true,
 		},
 		Proxies: []*Proxy{}, Chains: []*Chain{},
 		Rules: []*Rule{
@@ -289,6 +290,7 @@ type xOptions struct {
 	Loop       *flag    `xml:"ConnectionLoopDetection"`
 	Udp        *xMode   `xml:"Udp"`
 	Leak       *flag    `xml:"LeakPreventionMode"`
+	WebRTC     *flag    `xml:"WebRTCLeakProtection"`
 	Services   *flag    `xml:"ProcessServices"`
 	Others     *flag    `xml:"ProcessOtherUsers"`
 	NonA       *flag    `xml:"BlockNonATypes"`
@@ -393,6 +395,7 @@ func Parse(data []byte, k Keys) (*Profile, []string, error) {
 	o.ConnLoopDetect = xo.Loop.on(true)
 	o.NameLoopDetect = xo.NameLoop.on(true)
 	o.LeakPrevention = xo.Leak.on(false)
+	o.AntiWebRTC = xo.WebRTC.on(true)
 	o.ProcessServices = xo.Services.on(false)
 	o.ProcessOtherUser = xo.Others.on(false)
 	o.BlockNonA = xo.NonA.on(false)
@@ -474,6 +477,7 @@ func Marshal(p *Profile, k Keys) ([]byte, error) {
 	xo.Udp = &xMode{o.UDPMode}
 	xo.Leak, xo.Services, xo.Others = mk(o.LeakPrevention), mk(o.ProcessServices), mk(o.ProcessOtherUser)
 	xo.NonA, xo.NameLoop = mk(o.BlockNonA), mk(o.NameLoopDetect)
+	xo.WebRTC = mk(o.AntiWebRTC)
 	if o.UpdateURL != "" {
 		xo.Update = &struct {
 			URL   string `xml:"url,attr"`

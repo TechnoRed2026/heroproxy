@@ -335,6 +335,10 @@ func (c *Capture) udp(h handle, p packet.Packet, a *divertAddr) {
 		return // LLMNR, mDNS and NetBIOS name lookups
 	}
 	dst := p.Dst().Unmap()
+	if (o.AntiWebRTC || o.LeakPrevention) && !dst.IsPrivate() && packet.IsSTUN(p.Payload()) &&
+		c.blockUDP(prof, sport, netip.AddrPortFrom(dst, uint16(dport)), p.V6) {
+		return
+	}
 	if (o.UDPMode == profile.UDPBypass && !o.LeakPrevention) || (o.UDPMode == profile.UDPBlockQUIC && !o.LeakPrevention && dport != 443) ||
 		dst.IsPrivate() || dst.IsMulticast() || dst.IsLinkLocalUnicast() || dport == 67 || dport == 123 {
 		h.send(p.B, a)
@@ -357,7 +361,10 @@ func (c *Capture) blockUDP(prof *profile.Profile, sport int, dst netip.AddrPort,
 	block := false
 	pid := udpOwner(sport, v6)
 	pr := processInfo(pid)
-	if pid != 0 && !pr.Self && !listensAsProxy(prof, pid, nil) {
+	switch {
+	case pid == 0:
+		block = prof.Options.LeakPrevention // unknown owner: fail closed
+	case !pr.Self && !listensAsProxy(prof, pid, nil):
 		block = rules.Match(prof, rules.Target{AppPath: pr.Path, IP: dst.Addr(), Port: int(dst.Port())}).Action != "Direct"
 	}
 	if c.udpSeen == nil || len(c.udpSeen) > 4096 {
@@ -403,7 +410,7 @@ func (c *Capture) dnsQuery(h handle, p packet.Packet, a *divertAddr, prof *profi
 		reply(p, *a, netip.Addr{})
 		return true
 	}
-	if prof.Options.BlockNonA {
+	if prof.Options.BlockNonA || prof.Options.LeakPrevention {
 		reply(p, *a, netip.Addr{})
 		return true
 	}

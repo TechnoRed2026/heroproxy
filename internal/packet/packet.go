@@ -258,3 +258,9 @@ func Addresses(m []byte) (string, []netip.Addr) {
 	}
 	return name, out
 }
+
+// IsSTUN reports whether a UDP payload is a STUN or TURN message, which is how
+// WebRTC discovers the public address of this machine.
+func IsSTUN(b []byte) bool {
+	return len(b) >= 20 && b[0]&0xC0 == 0 && binary.BigEndian.Uint32(b[4:]) == 0x2112A442
+}

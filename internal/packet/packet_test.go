@@ -50,3 +50,10 @@ func TestPackets(t *testing.T) {
 		}
 	}
 }
+
+func TestSTUN(t *testing.T) {
+	req := []byte{0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	if !IsSTUN(req) || IsSTUN(req[:19]) || IsSTUN(Query(1, "example.com", TypeA)) {
+		t.Fatal("STUN detection")
+	}
+}

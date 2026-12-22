@@ -1,10 +1,12 @@
 # HeroProxy
 
-Per-application proxy manager for Windows 10/11 (64-bit), written in Go. Reads Proxifier `.ppx` profiles.
+[English](README.md) · [فارسی](README.fa.md) · [中文](README.zh.md) · [Русский](README.ru.md)
+
+Per-application proxy manager for **Windows 10/11 (64-bit)** and **Linux**, written in Go. Reads Proxifier `.ppx` profiles.
 
 ## Install and update
 
-Run this in PowerShell:
+**Windows** (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/TechnoRed2026/heroproxy/main/install.ps1 | iex
@@ -12,53 +14,93 @@ irm https://raw.githubusercontent.com/TechnoRed2026/heroproxy/main/install.ps1 |
 
 The desktop shortcut it creates updates to the latest commit at each launch.
 
-## Manual start
+**Linux** (needs nftables; the script installs it if missing):
 
-1. Run `setup.cmd` once. It downloads the WinDivert driver from its official GitHub release.
-2. Run `HeroProxy.exe` and accept the administrator prompt.
-3. **File → Import Profile** and pick your `.ppx`. Proxifier keeps them in `%APPDATA%\Proxifier4\Profiles`
-   (you can also use Proxifier's File → Export Profile).
-4. Close Proxifier before proxifying. Two redirectors must not run together.
+```bash
+curl -fsSL https://raw.githubusercontent.com/TechnoRed2026/heroproxy/main/install.sh | sudo bash
+```
 
-Proxy passwords that Proxifier encrypted cannot be read by another program. Export with password
-encryption disabled, or type them again.
+Run the same command again to update.
+
+## Use on Windows
+
+Start HeroProxy, accept the administrator prompt, then **File → Import Profile**.
+Proxifier keeps profiles in `%APPDATA%\Proxifier4\Profiles`. Close Proxifier first.
+
+## Use on Linux
+
+```bash
+sudo heroproxy
+```
+
+Open the address it prints in your browser. It contains a secret token, so do not share it. To import a profile from the terminal:
+
+```bash
+sudo heroproxy /path/to/profile.ppx
+```
+
+To run at boot, turn on the autostart option in the interface, press Ctrl+C, then:
+
+```bash
+sudo systemctl start heroproxy
+sudo heroproxy -url
+```
+
+Rules match the program's file name, so use `firefox` or `telegram-desktop`, not `firefox.exe`.
+
+Passwords that Proxifier encrypted cannot be read. Export with encryption disabled, or type them again.
 
 ## Features
 
 - Proxies: SOCKS4, SOCKS4a, SOCKS5 (with login), HTTPS (CONNECT), HTTP (port 80)
 - Chains: simple, redundancy, load balancing
 - Rules by application, host (wildcards, ranges, CIDR) and port; Direct / Block / Proxy / Chain
-- DNS through proxy (placeholder addresses in 198.18.0.0/15), exclusion list, leak prevention
-- UDP bypass, block QUIC, or block all UDP for matched programs
+- DNS through proxy, exclusion list
 - Connections list, log, traffic graph, statistics, proxy checker
-- Profiles (.ppx), auto update, password encryption, autostart, tray
+
+## Leak protection (Profile → Advanced)
+
+| Option | What it does |
+| --- | --- |
+| WebRTC Leak Protection (on by default) | Drops STUN, which WebRTC uses to find your real address |
+| DNS and IP Leak Prevention Mode | Resolves names through the proxy with no local fallback, and blocks UDP to the internet |
+
+**Without leak prevention mode, ordinary UDP (including QUIC) goes out directly with your real address**, unless you choose one of the UDP block options.
+
+On Windows the UDP blocks apply to programs that are not set to Direct. **On Linux they apply to the whole system**, and only while a proxy rule is enabled.
+
+Turn off "secure DNS" (DoH) in your browser, or it bypasses the DNS protection. Video and voice calls may stop working with these protections on.
 
 ## Limits
 
-- Not yet tested against live traffic on a Windows machine.
-- UDP is never sent through a proxy (same as Proxifier for Windows).
+- The Windows version has not yet been tested against live traffic on a Windows machine.
+- The Linux version was tested in isolated network namespaces over IPv4. IPv6 is untested.
+- Linux does not capture traffic forwarded for containers or virtual machines.
+- UDP is never sent through a proxy. Ping (ICMP) is not proxied and uses your real address.
 - Connections to localhost are never captured.
-- With DNS through proxy, UDP and ping to a hostname do not work.
-- Browsers using their own encrypted DNS (DoH) bypass the DNS features; turn it off there.
-- Hostname rules need HeroProxy to see the DNS lookup (DoH hides it).
-- "Try local DNS first" applies to IPv4 lookups.
-- x64 only. A Windows service mode is not included.
+
+## Linux: if the network stays broken
+
+HeroProxy removes its firewall rules when it stops. If they are ever left behind:
+
+```bash
+sudo heroproxy -cleanup
+```
+
+Uninstall:
+
+```bash
+sudo systemctl disable --now heroproxy
+sudo rm -f /usr/local/bin/heroproxy /etc/systemd/system/heroproxy.service
+sudo rm -rf /var/lib/heroproxy
+```
 
 ## Build
 
-`./build.ps1`, or on any OS: `GOOS=windows go build -ldflags "-H windowsgui -s -w" ./cmd/heroproxy`
-
-Interface preview without Windows: `go run ./cmd/heroproxy -demo` then open http://127.0.0.1:8765.
-
-Release checks are off until you build with `-ldflags "-X heroproxy/internal/app.UpdateRepo=owner/repo"`.
+```bash
+./build.ps1                        # Windows
+CGO_ENABLED=0 go build ./cmd/heroproxy   # Linux
+go run ./cmd/heroproxy -demo       # preview on Linux, captures nothing
+```
 
 WinDivert is © basil00, LGPLv3/GPLv2. Antivirus tools sometimes flag it because it can intercept traffic.
-
-## Update
-
-Download the new zip to Downloads, then run `update.cmd` in your HeroProxy folder.
-
-## Update from source
-
-Needs Git and Go. In the cloned folder, run `update-src.cmd`: it pulls the latest code and rebuilds `HeroProxy.exe`.
-Run `setup.cmd` in that folder once so the driver files sit next to the new exe.

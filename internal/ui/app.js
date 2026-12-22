@@ -5,6 +5,13 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const clone = o => JSON.parse(JSON.stringify(o));
 
 /* ---------- bridge to the Go side ---------- */
+const web = !window.hpSend; // Linux: the interface runs in a browser
+let token = "";
+if (web) {
+  token = location.hash.slice(1);
+  try { token ? localStorage.setItem("hp", token) : (token = localStorage.getItem("hp") || ""); } catch {}
+  history.replaceState(null, "", location.pathname);
+}
 const pending = new Map();
 let seq = 0;
 window.__hpReply = (id, ok, data) => {
@@ -17,8 +24,8 @@ function rpc(method, args = {}) {
   if (window.hpSend) {
     return new Promise((res, rej) => { pending.set(++seq, [res, rej]); window.hpSend(seq, method, JSON.stringify(args)); });
   }
-  return fetch("/rpc?m=" + method, { method: "POST", headers: { "X-HeroProxy": "1" }, body: JSON.stringify(args) })
-    .then(r => r.json()).then(r => { if (r.error) throw new Error(r.error); return r.data; });
+  return fetch("/rpc?m=" + method, { method: "POST", headers: { "X-HeroProxy": token }, body: JSON.stringify(args) })
+    .then(r => { if (r.status === 403) throw new Error("Open the address HeroProxy printed when it started"); return r.json(); }).then(r => { if (r.error) throw new Error(r.error); return r.data; });
 }
 function toast(text, type = "") {
   const d = document.createElement("div");
@@ -123,6 +130,7 @@ function advancedMenu() {
     item("HTTP Proxy Servers…", () => optionsDialog("HTTP Proxy Servers", [["httpProxies", "Enable HTTP proxy servers", "Plain HTTP proxies can only carry web traffic on port 80. For everything else use SOCKS or HTTPS (CONNECT)."]])),
     SEP,
     item("DNS and IP Leak Prevention Mode", () => edit(p => { p.options.leakPrevention = !p.options.leakPrevention; }), { check: o.leakPrevention }),
+    tog("antiWebRTC", "WebRTC Leak Protection"),
     SEP,
     item("Handle Direct Connections", () => edit(p => { p.options.handleDirect = !p.options.handleDirect; }), { check: o.handleDirect }),
     SEP,
@@ -137,12 +145,14 @@ function advancedMenu() {
   ];
 }
 
+const windowsOnly = ["Close HeroProxy Window", "Open profile folder", "Open Log Folder", "Always on Top", "Close Button Hides to Tray", "Services and Other Users…"];
 function closeMenus() { $("#popup").textContent = ""; $$("#menubar button").forEach(b => b.classList.remove("open")); }
 function showMenu(items, x, y, depth = 0) {
   $$("#popup .menu").slice(depth).forEach(m => m.remove());
   const m = document.createElement("div");
   m.className = "menu";
   for (const it of items) {
+    if (web && windowsOnly.includes(it.label)) continue;
     if (it === SEP) { m.insertAdjacentHTML("beforeend", '<div class="msep"></div>'); continue; }
     const d = document.createElement("div");
     d.className = "mi" + (it.disabled ? " disabled" : "");
@@ -363,7 +373,7 @@ function ruleEditor(p, cur, done, def) {
     <div class="form"><label>Name</label><input id="rnm" type="text" value="${esc(r.name)}" ${dis}><label>Enabled</label><input id="ren" type="checkbox" style="justify-self:start" ${r.enabled ? "checked" : ""} ${dis}></div>
     <label>Applications <span class="muted">— example: chrome.exe; "my app.exe"; *game*.exe (empty means any)</span></label>
     <textarea id="rap" spellcheck="false" ${dis}>${esc(r.apps)}</textarea>
-    ${def ? "" : '<div class="row"><button class="btn" id="rbr">Browse…</button><select id="rrun" style="flex:1"><option value="">Add a running application…</option></select></div>'}
+    ${def ? "" : '<div class="row"><button class="btn" id="rbr" ${web ? "hidden" : ""}>Browse…</button><select id="rrun" style="flex:1"><option value="">Add a running application…</option></select></div>'}
     <label>Target hosts <span class="muted">— example: *.example.com; 192.168.*.*; 10.0.0.1-10.0.0.9; 10.0.0.0/8</span></label>
     <textarea id="rtg" spellcheck="false" ${dis}>${esc(r.targets)}</textarea>
     <div class="form"><label>Target ports</label><input id="rpt" type="text" value="${esc(r.ports)}" placeholder="80; 443; 8000-9000" ${dis}><label>Action</label><select id="rac">${actionOptions(p, r)}</select></div>`,
@@ -401,7 +411,7 @@ async function encryptionDialog() {
   const radio = (v, l, h) => `<label class="check"><input type="radio" name="enc" value="${v}" ${cur === v ? "checked" : ""}><span>${l}<br><span class="muted">${h}</span></span></label>`;
   dialog("Passwords Encryption", `
     ${radio("disabled", "Do not encrypt", "Proxy passwords are stored as plain text in the profile.")}
-    ${radio("heroproxy-user", "Current Windows user", "Only this account on this computer can read them.")}
+    ${web ? "" : radio("heroproxy-user", "Current Windows user", "Only this account on this computer can read them.")}
     ${radio("heroproxy-master", "Master password", "AES-256. You are asked for it when HeroProxy starts.")}
     <div class="form indent"><label>Password</label><input id="m1" type="password"><label>Repeat</label><input id="m2" type="password"></div>`,
     [["Cancel"], ["OK", async d => {
@@ -429,11 +439,19 @@ async function switchProfile(name, master = "") {
     if (pw) switchProfile(name, pw);
   }
 }
-async function importProfile(path = "", master = "") {
-  const r = await call("import", { path, master });
+const pickFile = () => new Promise(res => {
+  const i = document.createElement("input");
+  i.type = "file"; i.accept = ".ppx";
+  i.onchange = async () => { const f = i.files[0]; if (!f) return res(null); const b = new Uint8Array(await f.arrayBuffer()); const enc = b[0] === 0xff ? "utf-16le" : b[0] === 0xfe ? "utf-16be" : "utf-8"; res({ name: f.name, data: new TextDecoder(enc).decode(b) }); };
+  i.click();
+});
+async function importProfile(path = "", master = "", file = null) {
+  if (web && !file) file = await pickFile();
+  if (web && !file) return;
+  const r = file ? await call("importData", { ...file, master }) : await call("import", { path, master });
   if (r.needMaster) {
     const pw = await prompt2("Protected profile", "Master password", "", "password");
-    if (pw) importProfile(r.needMaster, pw);
+    if (pw) importProfile(r.needMaster, pw, file);
     return;
   }
   if (!r.name) return;
@@ -441,8 +459,14 @@ async function importProfile(path = "", master = "") {
   const summary = `Imported “${r.name}”: ${P.proxies.length} proxy server(s), ${P.chains.length} chain(s), ${P.rules.length} rule(s).`;
   dialog("Profile imported", `<div>${esc(summary)}</div>${(r.warnings || []).map(w => `<div class="err">${esc(w)}</div>`).join("")}`, [["OK", null, "primary"]]);
 }
-const exportProfile = () => call("export").then(p => { if (p) toast("Exported to " + p); });
-
+async function exportProfile() {
+  if (!web) return call("export").then(p => { if (p) toast("Exported to " + p); });
+  const f = await call("exportData");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([f.data], { type: "application/xml" }));
+  a.download = f.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 function manageProfiles() {
   let sel = Math.max(0, S.profiles.indexOf(S.current));
   const m = dialog("Manage Profiles", `<div class="box" id="ml"></div>
@@ -469,8 +493,8 @@ async function autoUpdateDialog() {
 
 function about() {
   dialog("About HeroProxy", `<div><b style="font-size:20px">HeroProxy ${esc(S.version)}</b></div>
-    <div>A per-application proxy manager for Windows that reads Proxifier profiles.</div>
-    <div class="muted">Traffic capture uses WinDivert by basil00 (LGPLv3 / GPLv2). HeroProxy is not affiliated with Proxifier or Initex.</div>`, [["OK", null, "primary"]]);
+    <div>A per-application proxy manager for Windows and Linux that reads Proxifier profiles.</div>
+    <div class="muted">Traffic capture uses WinDivert by basil00 (LGPLv3 / GPLv2) on Windows and nftables on Linux. HeroProxy is not affiliated with Proxifier or Initex.</div>`, [["OK", null, "primary"]]);
 }
 
 /* ---------- toolbar ---------- */
