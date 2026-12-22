@@ -2,6 +2,7 @@
 package app
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +20,14 @@ import (
 	"heroproxy/internal/engine"
 	"heroproxy/internal/profile"
 	"heroproxy/internal/proxy"
+	"heroproxy/internal/update"
 )
 
 // Version is set at build time.
 var Version = "1.0.0"
 
-// UpdateRepo ("owner/name") enables release checks when set at build time.
-var UpdateRepo = ""
+// Commit is the source revision, set at build time.
+var Commit = ""
 
 // Platform is what the operating system provides.
 type Platform interface {
@@ -40,6 +42,19 @@ type Platform interface {
 	Window(action string, on bool) // topmost, closeToTray, hide, exit
 	Visible() bool
 	Keys() profile.Protector
+	Icon(path string) (data []byte, mime string)
+	Update(sha string, progress func(string)) error
+	Restart() error
+}
+
+// UpdateState is what the interface shows about newer versions.
+type UpdateState struct {
+	Current   string `json:"current"`
+	Latest    string `json:"latest"`
+	Note      string `json:"note"`
+	Available bool   `json:"available"`
+	Stage     string `json:"stage"` // progress text while updating
+	Error     string `json:"error"`
 }
 
 type Settings struct {
@@ -48,7 +63,7 @@ type Settings struct {
 	OnTop       bool   `json:"onTop"`
 	CloseToTray bool   `json:"closeToTray"`
 	Autostarted bool   `json:"startEngine"`
-	Updates     bool   `json:"checkUpdates"`
+	Updates     bool   `json:"autoCheck"`
 	Verbose     bool   `json:"verbose"`
 	LogFile     bool   `json:"logFile"`
 	Toolbar     bool   `json:"toolbar"`
@@ -68,16 +83,22 @@ type App struct {
 	notice     []string
 	auto       bool // cached autostart state
 	lastUpdate time.Time
+	upd        UpdateState
+	updating   bool
+	lastCheck  time.Time
+	icons      map[string]string // program path to data URL
 }
 
 func New(dir string, p Platform) (*App, error) {
-	a := &App{Plat: p, dir: dir, set: Settings{Current: "Default", Theme: "auto", CloseToTray: true, Autostarted: true, Toolbar: true, StatusBar: true}}
+	a := &App{Plat: p, dir: dir, set: Settings{Current: "Default", Theme: "auto", CloseToTray: true, Autostarted: true, Updates: true, Toolbar: true, StatusBar: true}}
 	if err := os.MkdirAll(a.profiles(), 0o700); err != nil {
 		return nil, err
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 		json.Unmarshal(b, &a.set)
 	}
+	a.icons = map[string]string{}
+	a.upd.Current = currentCommit()
 	a.Eng = engine.New(profile.New())
 	a.Eng.SetVerbose(a.set.Verbose)
 	if a.set.LogFile {
@@ -116,10 +137,8 @@ func (a *App) Boot() {
 			a.Eng.Logf("error", "Cannot start capture: %v", err)
 		}
 	}
-	if a.Settings().Updates && UpdateRepo != "" {
-		if msg, err := checkRelease(); err == nil {
-			a.Eng.Logf("info", "%s", msg)
-		}
+	if a.Settings().Updates {
+		a.check()
 	}
 }
 
@@ -319,6 +338,12 @@ func (a *App) background() {
 		a.mu.Lock()
 		due := o.UpdateURL != "" && o.UpdateHours > 0 && time.Since(a.lastUpdate) >= time.Duration(o.UpdateHours)*time.Hour
 		a.mu.Unlock()
+		a.mu.Lock()
+		look := a.set.Updates && time.Since(a.lastCheck) >= 6*time.Hour
+		a.mu.Unlock()
+		if look {
+			a.check() // failures are silent; the next round tries again
+		}
 		if due {
 			if err := a.autoUpdate(); err != nil {
 				a.Eng.Logf("error", "Profile auto update failed: %v", err)
@@ -327,39 +352,106 @@ func (a *App) background() {
 	}
 }
 
-func checkRelease() (string, error) {
-	if UpdateRepo == "" {
-		return "", errors.New("this build has no release address (build with -UpdateRepo owner/name)")
+// currentCommit falls back to the file the installer writes next to the program.
+func currentCommit() string {
+	if Commit != "" {
+		return Commit
 	}
-	b, err := fetch("https://api.github.com/repos/" + UpdateRepo + "/releases/latest")
+	if exe, err := os.Executable(); err == nil {
+		if b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "version.txt")); err == nil {
+			if v := strings.TrimSpace(string(b)); update.ValidSHA(v) {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func (a *App) check() (string, error) {
+	a.mu.Lock()
+	a.lastCheck = time.Now()
+	a.mu.Unlock()
+	sha, note, err := update.Latest()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot check for updates: %w", err)
 	}
-	var r struct {
-		Tag string `json:"tag_name"`
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.upd.Latest, a.upd.Note, a.upd.Error = sha, note, ""
+	a.upd.Available = sha != a.upd.Current
+	if a.upd.Available {
+		return "An update is available.", nil
 	}
-	if err := json.Unmarshal(b, &r); err != nil || r.Tag == "" {
-		return "", errors.New("no release found")
+	return "You have the latest version.", nil
+}
+
+// apply downloads, builds and installs the latest version, then restarts.
+func (a *App) apply() error {
+	a.mu.Lock()
+	sha := a.upd.Latest
+	if a.updating || !a.upd.Available {
+		a.mu.Unlock()
+		return nil
 	}
-	if strings.TrimPrefix(r.Tag, "v") == Version {
-		return "You have the latest version.", nil
+	a.updating, a.upd.Error, a.upd.Stage = true, "", "Starting…"
+	a.mu.Unlock()
+	go func() {
+		stage := func(s string) {
+			a.mu.Lock()
+			a.upd.Stage = s
+			a.mu.Unlock()
+		}
+		err := a.Plat.Update(sha, stage)
+		if err == nil {
+			stage("Restarting…")
+			a.Eng.Logf("ok", "Updated to %.7s, restarting", sha)
+			time.Sleep(1500 * time.Millisecond) // let the interface show it
+			err = a.Plat.Restart()
+		}
+		if err != nil {
+			a.Eng.Logf("error", "Update: %v", err)
+			a.mu.Lock()
+			a.updating, a.upd.Stage, a.upd.Error = false, "", err.Error()
+			a.mu.Unlock()
+		}
+	}()
+	return nil
+}
+
+// icon returns a program's icon as a data URL, or an empty string.
+func (a *App) icon(path string) string {
+	a.mu.Lock()
+	v, ok := a.icons[path]
+	a.mu.Unlock()
+	if ok {
+		return v
 	}
-	return "Version " + r.Tag + " is available: https://github.com/" + UpdateRepo + "/releases", nil
+	if b, mime := a.Plat.Icon(path); b != nil {
+		v = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b)
+	}
+	a.mu.Lock()
+	if len(a.icons) > 500 {
+		clear(a.icons)
+	}
+	a.icons[path] = v
+	a.mu.Unlock()
+	return v
 }
 
 type state struct {
 	engine.Snapshot
-	Running  bool     `json:"running"`
-	Current  string   `json:"current"`
-	Profiles []string `json:"profiles"`
-	Locked   string   `json:"locked"`
-	Rev      int      `json:"rev"`
-	Settings Settings `json:"settings"`
-	Auto     bool     `json:"autostart"`
-	Notice   []string `json:"notice"`
-	Version  string   `json:"version"`
-	Hidden   bool     `json:"hidden"`
-	OS       string   `json:"os"`
+	Running  bool        `json:"running"`
+	Current  string      `json:"current"`
+	Profiles []string    `json:"profiles"`
+	Locked   string      `json:"locked"`
+	Rev      int         `json:"rev"`
+	Settings Settings    `json:"settings"`
+	Auto     bool        `json:"autostart"`
+	Notice   []string    `json:"notice"`
+	Version  string      `json:"version"`
+	Update   UpdateState `json:"update"`
+	Hidden   bool        `json:"hidden"`
+	OS       string      `json:"os"`
 }
 
 type args struct {
@@ -397,6 +489,7 @@ func (a *App) Call(method string, raw []byte) (any, error) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		s.Update = a.upd
 		s.Current, s.Profiles, s.Locked, s.Rev, s.Settings, s.Auto = a.set.Current, a.list(), a.locked, a.rev, a.set, a.auto
 		s.Notice, a.notice = a.notice, nil
 		return s, nil
@@ -495,7 +588,11 @@ func (a *App) Call(method string, raw []byte) (any, error) {
 		}
 		return map[string]string{"name": a.set.Current + ".ppx", "data": string(b)}, nil
 	case "checkUpdate":
-		return checkRelease()
+		return a.check()
+	case "applyUpdate":
+		return nil, a.apply()
+	case "icon":
+		return a.icon(in.Path), nil
 	case "updateProfile":
 		return nil, a.autoUpdate()
 	case "setAutostart":

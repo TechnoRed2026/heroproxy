@@ -7,39 +7,44 @@
 <style>/*CSS*/</style>
 </head>
 <body>
-<header id="menubar"></header>
-<div id="toolbar"></div>
-<main id="main">
-  <section id="conns" class="panel">
-    <div class="phead"><span>Connections</span><span id="ccount" class="muted"></span>
-      <input id="filter" type="search" placeholder="Filter by app, target or rule" autocomplete="off" spellcheck="false">
-    </div>
-    <div class="scroll" id="cscroll">
-      <table class="grid" id="ctable">
-        <colgroup><col style="width:20%"><col style="width:28%"><col style="width:13%"><col style="width:19%"><col style="width:10%"><col style="width:10%"></colgroup>
-        <thead><tr><th>Application</th><th>Target</th><th>Time / Status</th><th>Rule : Proxy</th><th class="num">Sent</th><th class="num">Received</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div id="empty" class="empty"></div>
-    </div>
-  </section>
-  <div id="split"></div>
-  <section id="bottom" class="panel">
-    <nav class="tabs" id="tabs">
-      <button data-tab="log" class="on">Log</button>
-      <button data-tab="traffic">Traffic</button>
-      <button data-tab="stats">Statistics</button>
-    </nav>
-    <div class="pane scroll on" id="log"></div>
-    <div class="pane" id="traffic"><div class="legend"><span><i class="down"></i>Download <b id="dnow"></b></span><span><i class="up"></i>Upload <b id="unow"></b></span><span class="muted" id="peak"></span></div><canvas id="graph"></canvas></div>
-    <div class="pane scroll" id="stats"></div>
-  </section>
-</main>
-<footer id="status"></footer>
+<aside id="side">
+  <div class="brand"><span class="logo">H</span><b>HeroProxy</b></div>
+  <nav id="views"></nav>
+  <div class="label">Configure</div>
+  <nav id="config"></nav>
+  <span class="spacer"></span>
+  <div id="update" hidden></div>
+  <nav id="menubar"></nav>
+</aside>
+<div id="content">
+  <header id="top">
+    <h1 id="title">Connections</h1>
+    <span id="ccount" class="chip" hidden></span>
+    <span class="spacer"></span>
+    <input id="filter" type="search" placeholder="Search connections" autocomplete="off" spellcheck="false">
+    <select id="t_pf" title="Active profile"></select>
+    <button class="power" id="t_on"><span class="dot"></span><span></span></button>
+  </header>
+  <main id="main">
+    <section class="pane on" id="conns">
+      <div class="scroll" id="cscroll">
+        <table class="grid" id="ctable">
+          <colgroup><col style="width:21%"><col style="width:26%"><col style="width:22%"><col style="width:11%"><col style="width:10%"><col style="width:10%"></colgroup>
+          <thead><tr><th>Application</th><th>Target</th><th>Route</th><th>Status</th><th class="num">Sent</th><th class="num">Received</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="empty" class="empty"></div>
+      </div>
+    </section>
+    <section class="pane" id="traffic"><div class="legend"><span><i class="down"></i>Download <b id="dnow"></b></span><span><i class="up"></i>Upload <b id="unow"></b></span><span class="muted" id="peak"></span></div><canvas id="graph"></canvas></section>
+    <section class="pane scroll" id="stats"></section>
+    <section class="pane scroll" id="log"></section>
+  </main>
+  <footer id="status"></footer>
+</div>
 <div id="overlay"></div>
 <div id="popup"></div>
 <div id="toast"></div>
-<input type="hidden" id="dummy">
 <script>/*JS*/</script>
 </body>
 </html>

@@ -44,6 +44,14 @@ const I = {
   open: icon('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   save: icon('<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM8 3v5h7V3M8 21v-7h8v7"/>'),
   import: icon('<path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/>'),
+  list: icon('<path d="M4 7h16M4 12h16M4 17h10"/>'),
+  chart: icon('<path d="M4 19V5M4 19h16M7 15l4-5 3 3 5-7"/>'),
+  stats: icon('<path d="M5 20v-8M12 20V4M19 20v-5"/>'),
+  log: icon('<path d="M6 3h9l4 4v14H6zM9 12h7M9 16h7"/>'),
+  file: icon('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  user: icon('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),
+  view: icon('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>'),
+  help: icon('<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>'),
   check: icon('<path d="m5 12 4 4 10-10"/>'),
   dot: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>',
 };
@@ -82,7 +90,7 @@ const menus = {
     item("Export Profile…", exportProfile),
     SEP,
     item("Autostart", () => call("setAutostart", { on: !S.autostart }).then(refresh), { check: S.autostart }),
-    item("Check for Product Updates on Startup", () => setting({ checkUpdates: !S.settings.checkUpdates }), { check: S.settings.checkUpdates }),
+    item("Check for Product Updates Automatically", () => setting({ autoCheck: !S.settings.autoCheck }), { check: S.settings.autoCheck }),
     item("Profile Auto Update…", autoUpdateDialog),
     SEP,
     item("Close HeroProxy Window", () => call("window", { mode: "close" })),
@@ -103,11 +111,11 @@ const menus = {
     item("Clear Log", () => call("clearLog").then(() => { $("#log").textContent = ""; })),
   ],
   View: () => [
-    item("Toolbar", () => setting({ toolbar: !S.settings.toolbar }), { check: S.settings.toolbar }),
     item("Status Bar", () => setting({ statusBar: !S.settings.statusBar }), { check: S.settings.statusBar }),
     item("Always on Top", () => setting({ onTop: !S.settings.onTop }), { check: S.settings.onTop }),
     SEP,
-    item("Connections and Log", () => showTab("log")),
+    item("Connections", () => showTab("conns")),
+    item("Log", () => showTab("log")),
     item("Traffic Graph", () => showTab("traffic")),
     item("Statistics", () => showTab("stats")),
     SEP,
@@ -116,7 +124,7 @@ const menus = {
     item("Start Proxifying on Launch", () => setting({ startEngine: !S.settings.startEngine }), { check: S.settings.startEngine }),
   ],
   Help: () => [
-    item("Check for Updates", () => call("checkUpdate").then(m => toast(m))),
+    item("Check for Updates", () => call("checkUpdate").then(async m => { toast(m); await refresh(); })),
     item("About HeroProxy", about),
   ],
 };
@@ -172,20 +180,35 @@ function showMenu(items, x, y, depth = 0) {
   m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + "px";
 }
 async function openMenu(btn) {
-  if (btn.textContent === "Profile") await loadProfile();
+  if (btn.dataset.menu === "Profile") await loadProfile();
   closeMenus();
   btn.classList.add("open");
   const r = btn.getBoundingClientRect();
-  showMenu(menus[btn.textContent](), r.left, r.bottom + 2);
+  showMenu(menus[btn.dataset.menu](), r.right + 6, r.top - 6);
 }
+const menuIcons = { File: I.file, Profile: I.user, Log: I.log, View: I.view, Help: I.help };
 for (const name of Object.keys(menus)) {
   const b = document.createElement("button");
-  b.textContent = name;
+  b.dataset.menu = name;
+  b.innerHTML = `${menuIcons[name]}<span>${name}</span><span class="chev">›</span>`;
   b.onclick = () => b.classList.contains("open") ? closeMenus() : openMenu(b);
   b.onmouseenter = () => { if ($("#menubar .open") && !b.classList.contains("open")) openMenu(b); };
   $("#menubar").append(b);
 }
 document.addEventListener("mousedown", e => { if (!e.target.closest("#popup,#menubar")) closeMenus(); });
+
+/* ---------- program icons ---------- */
+const appIcons = new Map(), appPaths = new Map(); // path → data URL, name → path
+function iconFor(path) {
+  if (!path) return "";
+  if (!appIcons.has(path)) {
+    appIcons.set(path, "");
+    rpc("icon", { path }).then(u => { if (u) { appIcons.set(path, u); redrawRows(); if (tab === "stats") drawStats(); } }).catch(() => appIcons.delete(path));
+  }
+  return appIcons.get(path);
+}
+const badgeHTML = (name, src) => src ? `<img src="${esc(src)}" alt="">` : esc(name[0] || "");
+const badgeColor = (name, src) => src ? "" : `hsl(${hue(name)} 50% 52%)`;
 
 /* ---------- dialogs ---------- */
 function dialog(title, body, buttons, wide) {
@@ -494,24 +517,25 @@ async function autoUpdateDialog() {
 function about() {
   dialog("About HeroProxy", `<div><b style="font-size:20px">HeroProxy ${esc(S.version)}</b></div>
     <div>A per-application proxy manager for Windows and Linux that reads Proxifier profiles.</div>
+    <div class="muted">Build ${esc((S.update?.current || "").slice(0, 7) || "unknown")}</div>
     <div class="muted">Traffic capture uses WinDivert by basil00 (LGPLv3 / GPLv2) on Windows and nftables on Linux. HeroProxy is not affiliated with Proxifier or Initex.</div>`, [["OK", null, "primary"]]);
 }
 
-/* ---------- toolbar ---------- */
-function drawToolbar() {
-  const t = $("#toolbar");
-  t.innerHTML = `
-    <button class="tb" id="t_px" title="Proxy Servers">${I.server}Proxies</button>
-    <button class="tb" id="t_ru" title="Proxification Rules">${I.rules}Rules</button>
-    <button class="tb" id="t_dn" title="Name Resolution">${I.dns}DNS</button>
-    <span class="vsep"></span>
-    <button class="tb" id="t_im" title="Import Profile (Ctrl+O)">${I.import}Import</button>
-    <button class="tb" id="t_sv" title="Save Profile As (Ctrl+S)">${I.save}</button>
-    <select id="t_pf" title="Active profile"></select>
-    <span class="spacer"></span>
-    <button class="power" id="t_on"><span class="dot"></span><span></span></button>`;
-  $("#t_px").onclick = proxiesDialog; $("#t_ru").onclick = rulesDialog; $("#t_dn").onclick = dnsDialog;
-  $("#t_im").onclick = () => importProfile(); $("#t_sv").onclick = saveAs;
+/* ---------- sidebar and top bar ---------- */
+const VIEWS = [["conns", "Connections", I.list], ["traffic", "Traffic", I.chart], ["stats", "Statistics", I.stats], ["log", "Log", I.log]];
+function navButton(parent, label, svg, run) {
+  const b = document.createElement("button");
+  b.innerHTML = `${svg}<span>${label}</span>`;
+  b.onclick = run;
+  $(parent).append(b);
+  return b;
+}
+function drawSidebar() {
+  for (const [id, label, svg] of VIEWS) navButton("#views", label, svg, () => showTab(id)).dataset.tab = id;
+  navButton("#config", "Proxy servers", I.server, proxiesDialog);
+  navButton("#config", "Rules", I.rules, rulesDialog);
+  navButton("#config", "Name resolution", I.dns, dnsDialog);
+  navButton("#config", "Import profile", I.import, () => importProfile());
   $("#t_pf").onchange = e => switchProfile(e.target.value);
   $("#t_on").onclick = async () => {
     const b = $("#t_on");
@@ -521,37 +545,51 @@ function drawToolbar() {
   };
 }
 
+/* The card in the sidebar: offer, progress, or what went wrong. */
+function drawUpdate() {
+  const u = S.update || {}, el = $("#update");
+  el.hidden = !(u.available || u.stage || u.error);
+  if (el.hidden) return;
+  html(el, u.stage ? `<b>Updating</b><div class="busy"><span class="spin"></span>${esc(u.stage)}</div>`
+    : u.error ? `<b class="err">Update failed</b><div title="${esc(u.error)}">${esc(u.error)}</div><button class="btn primary">Try again</button>`
+    : `<b>Update available</b><div title="${esc(u.note)}">${esc(u.note)}</div><button class="btn primary">Update now</button>`);
+  const b = $("button", el);
+  if (b) b.onclick = () => { b.disabled = true; call("applyUpdate").then(refresh); };
+}
+
 /* ---------- main views ---------- */
 /* The connection table is virtual: only the rows on screen exist in the page,
    and a cell is written only when its text changes. */
-const ROW = 26, pool = [];
+const ROW = 36, pool = [];
 let view = [], padTop, padBottom, overTable = false, frame = 0;
 
 function makeRow() {
   const tr = document.createElement("tr");
-  tr.innerHTML = '<td><div class="app"><span class="badge"></span><span><span></span> <span class="muted"></span></span></div></td><td></td><td></td><td><span></span> <span class="muted"></span></td><td class="num"></td><td class="num"></td>';
+  tr.innerHTML = '<td><div class="app"><span class="badge"></span><span><span></span></span></div></td><td></td><td><span></span> <span class="muted"></span></td><td></td><td class="num"></td><td class="num"></td>';
   const td = tr.children, app = td[0].firstChild;
-  return { tr, td, badge: app.firstChild, name: app.lastChild.children[0], pid: app.lastChild.children[1], rule: td[3].children[0], via: td[3].children[1], seen: {} };
+  return { tr, td, badge: app.firstChild, name: app.lastChild.children[0], rule: td[2].children[0], via: td[2].children[1], seen: {} };
 }
 function set(r, key, value, apply) {
   if (r.seen[key] !== value) { r.seen[key] = value; apply(value); }
 }
 function fill(r, c) {
-  const st = c.status === "open" ? dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
+  const st = c.status === "open" ? "● " + dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
   const none = c.status === "direct" || c.status === "blocked";
   set(r, "id", c.id, v => { r.tr.dataset.id = v; });
   set(r, "cls", (c.status === "closed" ? "closed " : "") + (c.id === selected ? "sel" : ""), v => { r.tr.className = v; });
-  set(r, "app", c.app, v => { r.name.textContent = v; r.badge.textContent = v[0] || ""; r.badge.style.background = `hsl(${hue(v)} 55% 48%)`; });
-  set(r, "pid", c.pid, v => { r.pid.textContent = `(${v})`; });
-  set(r, "path", c.path, v => { r.td[0].title = v; });
+  const src = iconFor(c.path);
+  if (c.path) appPaths.set(c.app, c.path);
+  set(r, "app", c.app, v => { r.name.textContent = v; });
+  set(r, "badge", c.app + "\n" + src, () => { r.badge.innerHTML = badgeHTML(c.app, src); r.badge.style.background = badgeColor(c.app, src); r.badge.classList.toggle("img", !!src); });
+  set(r, "path", `${c.path || c.app} (${c.pid})`, v => { r.td[0].title = v; });
   set(r, "target", c.target, v => { r.td[1].textContent = v; });
   set(r, "ip", c.target + " — " + c.ip, v => { r.td[1].title = v; });
-  set(r, "status", c.status, v => { r.td[2].className = "st-" + v; });
-  set(r, "st", st, v => { r.td[2].textContent = v; });
-  set(r, "err", c.error, v => { r.td[2].title = v; });
+  set(r, "status", c.status, v => { r.td[3].className = "st-" + v; });
+  set(r, "st", st, v => { r.td[3].textContent = v; });
+  set(r, "err", c.error, v => { r.td[3].title = v; });
   set(r, "rule", c.rule, v => { r.rule.textContent = v; });
-  set(r, "via", c.via, v => { r.via.textContent = ": " + v; });
-  set(r, "full", c.rule + " : " + c.via, v => { r.td[3].title = v; });
+  set(r, "via", c.via, v => { r.via.textContent = "→ " + v; });
+  set(r, "full", c.rule + " → " + c.via, v => { r.td[2].title = v; });
   set(r, "sent", none ? "—" : size(c.sent), v => { r.td[4].textContent = v; });
   set(r, "recv", none ? "—" : size(c.recv), v => { r.td[5].textContent = v; });
 }
@@ -589,8 +627,10 @@ function drawConns() {
   if (atEnd) { sc.scrollTop = view.length * ROW; renderRows(); }
   const e = $("#empty");
   e.style.display = view.length ? "none" : "flex";
-  if (!view.length) html(e, q && S.conns.length ? "<div>No connections match the filter</div>" : S.running ? "<div>Waiting for connections…</div>" : "<div><b>Proxifying is off</b></div><div>Turn it on with the button at the top right.</div>");
-  text($("#ccount"), S.conns.length ? S.active + " active" : "");
+  if (!view.length) html(e, q && S.conns.length ? "<div>No connections match the filter</div>" : S.running ? "<div>Waiting for connections…</div>" : "<div><b>Proxifying is off</b></div><div>Press Start at the top right.</div>");
+  const cc = $("#ccount");
+  cc.hidden = tab !== "conns" || !S.active;
+  text(cc, S.active + " active");
 }
 const written = new WeakMap();
 function html(el, v) { if (written.get(el) !== v) { written.set(el, v); el.innerHTML = v; } }
@@ -655,38 +695,44 @@ function drawGraph() {
   $("#peak").textContent = "Scale " + rate(max) + " · last 2 minutes";
 }
 
+function appCell(name) {
+  const src = iconFor(appPaths.get(name));
+  return `<div class="app"><span class="badge small ${src ? "img" : ""}" style="background:${badgeColor(name, src)}">${badgeHTML(name, src)}</span><span>${esc(name)}</span></div>`;
+}
 function drawStats() {
   const card = (l, v) => `<div class="card"><span class="muted">${l}</span><b>${v}</b></div>`;
-  const table = (title, list) => `<div><table class="grid"><colgroup><col style="width:40%"><col><col><col></colgroup><thead><tr><th>${title}</th><th class="num">Conns</th><th class="num">Sent</th><th class="num">Received</th></tr></thead><tbody>${list.slice(0, 50).map(t => `<tr><td title="${esc(t.name)}">${esc(t.name)}</td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table></div>`;
+  const table = (title, list) => `<div><table class="grid"><colgroup><col style="width:40%"><col><col><col></colgroup><thead><tr><th>${title}</th><th class="num">Conns</th><th class="num">Sent</th><th class="num">Received</th></tr></thead><tbody>${list.slice(0, 50).map(t => `<tr><td title="${esc(t.name)}">${title === "Application" ? appCell(t.name) : esc(t.name)}</td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table></div>`;
   html($("#stats"), `<div class="cards">${card("Active", S.active)}${card("Total connections", S.opened)}${card("Failed", S.failed)}${card("Blocked", S.blocked)}${card("Sent", size(S.sent))}${card("Received", size(S.recv))}${card("Running for", dur(S.uptime))}</div>
     <div class="cols">${table("Application", S.byApp)}${table("Rule", S.byRule)}${table("Proxy", S.byProxy)}</div>`);
 }
 
-let tab = "log";
+let tab = "conns";
 function showTab(n) {
   tab = n;
-  $$("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === n));
+  $$("#views button").forEach(b => b.classList.toggle("on", b.dataset.tab === n));
   $$(".pane").forEach(p => p.classList.toggle("on", p.id === n));
+  text($("#title"), VIEWS.find(v => v[0] === n)[1]);
+  $("#filter").hidden = n !== "conns";
   draw();
+  if (n === "log") $("#log").scrollTop = $("#log").scrollHeight;
 }
-$$("#tabs button").forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
 
 function applySettings() {
   const s = S.settings;
   document.documentElement.dataset.theme = s.theme;
-  $("#toolbar").style.display = s.toolbar ? "" : "none";
   $("#status").style.display = s.statusBar ? "" : "none";
 }
 
 function draw() {
   if (!S.byApp) return;
   applySettings();
+  drawUpdate();
   drawConns();
   if (tab === "traffic") drawGraph();
   if (tab === "stats") drawStats();
   const [up, down] = S.history.at(-1) || [0, 0];
   text($("#dnow"), rate(down)); text($("#unow"), rate(up));
-  html($("#status"), `<span>${S.running ? "Proxifying" : "Stopped"}</span><span>Profile: ${esc(S.current)}</span><span>${S.active} active connections</span><span class="spacer"></span><span>↓ ${rate(down)}</span><span>↑ ${rate(up)}</span><span>Total ↓ ${size(S.recv)} ↑ ${size(S.sent)}</span>`);
+  html($("#status"), `<span>${S.running ? "Proxifying" : "Stopped"}</span><span>${S.active} active connections</span><span class="spacer"></span><span>↓ ${rate(down)}</span><span>↑ ${rate(up)}</span><span>Total ↓ ${size(S.recv)} ↑ ${size(S.sent)}</span>`);
   const on = $("#t_on");
   on.classList.toggle("on", S.running);
   if (!on.disabled) text(on.lastElementChild, S.running ? "Proxifying" : "Start");
@@ -716,18 +762,12 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("contextmenu", e => { if (!e.target.closest("input,textarea,#log")) e.preventDefault(); });
 
-$("#split").onmousedown = e => {
-  const b = $("#bottom"), y = e.clientY, h = b.offsetHeight;
-  const move = ev => { b.style.height = Math.max(90, Math.min(h + y - ev.clientY, innerHeight - 260)) + "px"; draw(); };
-  const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
-  addEventListener("mousemove", move); addEventListener("mouseup", up);
-};
-
 /* Stop a dropped file from navigating away from the app. */
 addEventListener("dragover", e => e.preventDefault());
 addEventListener("drop", e => e.preventDefault());
 
-drawToolbar();
+drawSidebar();
+showTab("conns");
 (async function poll() {
   try { await refresh(); } catch (e) { console.error(e); }
   setTimeout(poll, S.hidden ? 3000 : 1000);

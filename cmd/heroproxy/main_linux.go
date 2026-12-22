@@ -30,6 +30,7 @@ import (
 	"heroproxy/internal/linux"
 	"heroproxy/internal/profile"
 	"heroproxy/internal/ui"
+	"heroproxy/internal/update"
 )
 
 const unit = "/etc/systemd/system/heroproxy.service"
@@ -72,7 +73,26 @@ func (p *platform) SetAutostart(on bool) error {
 	}
 	return nil
 }
-func (p *platform) RunningApps() []string   { return linux.RunningApps() }
+func (p *platform) RunningApps() []string             { return linux.RunningApps() }
+func (p *platform) Icon(path string) ([]byte, string) { return linux.Icon(path) }
+func (p *platform) Update(sha string, progress func(string)) error {
+	if p.sim {
+		return errors.New("updating is off in the preview")
+	}
+	return update.Linux(sha, progress)
+}
+
+// Restart replaces this process with the new program. The listener and the
+// firewall rules are released first.
+func (p *platform) Restart() error {
+	exe := "/usr/local/bin/heroproxy"
+	if _, err := os.Stat(exe); err != nil {
+		return err
+	}
+	p.Stop()
+	args := append([]string{exe}, os.Args[1:len(os.Args)-flag.NArg()]...) // without re-importing
+	return syscall.Exec(exe, args, os.Environ())
+}
 func (p *platform) Open(string) error       { return errors.New("not available in the web interface") }
 func (p *platform) Keys() profile.Protector { return nil }
 func (p *platform) Visible() bool           { return true }

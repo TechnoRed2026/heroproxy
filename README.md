@@ -6,6 +6,8 @@ Per-application proxy manager for **Windows 10/11 (64-bit)** and **Linux**, writ
 
 ## Install and update
 
+When a newer version exists, HeroProxy shows an **Update now** button in the sidebar. You can also update with the commands below.
+
 **Windows** (PowerShell):
 
 ```powershell

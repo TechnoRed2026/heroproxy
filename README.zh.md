@@ -6,6 +6,8 @@
 
 ## 安装与更新
 
+有新版本时，侧边栏会出现 **Update now** 按钮。也可以用下面的命令更新。
+
 **Windows**（PowerShell）：
 
 ```powershell

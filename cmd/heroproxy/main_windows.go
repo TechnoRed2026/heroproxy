@@ -4,8 +4,11 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -15,6 +18,7 @@ import (
 	"heroproxy/internal/app"
 	"heroproxy/internal/profile"
 	"heroproxy/internal/ui"
+	"heroproxy/internal/update"
 	"heroproxy/internal/win"
 )
 
@@ -24,15 +28,45 @@ type platform struct {
 	w     webview2.WebView
 }
 
-func (p *platform) Visible() bool             { return p.shell.Visible() }
-func (p *platform) Start() error              { return p.cap.Start() }
-func (p *platform) Stop()                     { p.cap.Stop() }
-func (p *platform) Running() bool             { return p.cap.Running() }
-func (p *platform) Autostart() bool           { return win.Autostart() }
-func (p *platform) SetAutostart(b bool) error { return win.SetAutostart(b) }
-func (p *platform) RunningApps() []string     { return win.RunningApps() }
-func (p *platform) Open(t string) error       { return win.OpenURL(t) }
-func (p *platform) Keys() profile.Protector   { return win.DPAPI{} }
+func (p *platform) Visible() bool                     { return p.shell.Visible() }
+func (p *platform) Start() error                      { return p.cap.Start() }
+func (p *platform) Stop()                             { p.cap.Stop() }
+func (p *platform) Running() bool                     { return p.cap.Running() }
+func (p *platform) Autostart() bool                   { return win.Autostart() }
+func (p *platform) SetAutostart(b bool) error         { return win.SetAutostart(b) }
+func (p *platform) RunningApps() []string             { return win.RunningApps() }
+func (p *platform) Open(t string) error               { return win.OpenURL(t) }
+func (p *platform) Keys() profile.Protector           { return win.DPAPI{} }
+func (p *platform) Icon(path string) ([]byte, string) { return win.IconPNG(path), "image/png" }
+func (p *platform) Update(sha string, progress func(string)) error {
+	return update.Windows(sha, progress, func(c *exec.Cmd) {
+		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	})
+}
+
+// Restart starts the new program, which waits for this one to leave.
+func (p *platform) Restart() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := exec.Command(exe, "--wait="+itoa(os.Getpid())).Start(); err != nil {
+		return err
+	}
+	p.w.Dispatch(p.shell.Exit)
+	return nil
+}
+
+// waitFor blocks until the process that is being replaced has ended.
+func waitFor(pid int) {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	windows.WaitForSingleObject(h, 30000)
+	windows.CloseHandle(h)
+}
+
 func (p *platform) FileDialog(save bool, title, filter, name string) (string, error) {
 	return win.FileDialog(uintptr(p.w.Window()), save, title, filter, name)
 }
@@ -67,11 +101,18 @@ func main() {
 	tray := false
 	for _, a := range os.Args[1:] {
 		switch {
+		case strings.HasPrefix(a, "--wait="):
+			if pid, err := strconv.Atoi(a[7:]); err == nil {
+				waitFor(pid)
+			}
 		case a == "--tray":
 			tray = true
 		case strings.EqualFold(filepath.Ext(a), ".ppx"):
 			file, _ = filepath.Abs(a)
 		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		os.Remove(exe + ".old") // left by the last update
 	}
 	if win.AlreadyRunning(file) {
 		return

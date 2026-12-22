@@ -42,10 +42,18 @@ main() {
 
 	echo "Downloading HeroProxy..."
 	mkdir "$tmp/src"
-	curl -fsSL "$repo/archive/refs/heads/main.tar.gz" | tar -xz -C "$tmp/src" --strip-components=1
+	local ref=${HEROPROXY_REF:-}
+	[ -n "$ref" ] || ref=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/TechnoRed2026/heroproxy/commits/main || true)
+	[[ $ref =~ ^[0-9a-f]{40}$ ]] || ref=main
+	local stamp=$ref
+	[ "$stamp" != main ] || stamp=
+	curl -fsSL "$repo/archive/$ref.tar.gz" | tar -xz -C "$tmp/src" --strip-components=1
 	echo "Building..."
-	(cd "$tmp/src" && HOME="${HOME:-$tmp}" CGO_ENABLED=0 "$go" build -trimpath -ldflags "-s -w" -o "$tmp/heroproxy" ./cmd/heroproxy)
+	(cd "$tmp/src" && HOME="${HOME:-$tmp}" CGO_ENABLED=0 "$go" build -trimpath -ldflags "-s -w -X heroproxy/internal/app.Commit=$stamp" -o "$tmp/heroproxy" ./cmd/heroproxy)
 	install -m 755 "$tmp/heroproxy" "$bin"
+
+	# The app restarts itself after an update it started.
+	[ -z "${HEROPROXY_FROM_APP:-}" ] || return 0
 
 	if command -v systemctl >/dev/null && systemctl is-active --quiet heroproxy 2>/dev/null; then
 		systemctl restart heroproxy

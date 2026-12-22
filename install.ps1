@@ -46,7 +46,7 @@
                 $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
                 Push-Location $src
                 try {
-                    & $go build -trimpath -ldflags '-H windowsgui -s -w' -o "$work\HeroProxy.exe" ./cmd/heroproxy
+                    & $go build -trimpath -ldflags "-H windowsgui -s -w -X heroproxy/internal/app.Commit=$sha" -o "$work\HeroProxy.exe" ./cmd/heroproxy
                     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
                 } finally { Pop-Location }
 
