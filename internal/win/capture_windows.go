@@ -152,7 +152,8 @@ func system32(name string) string {
 	return d + `\` + name
 }
 
-func flushDNS() { go hidden(system32("ipconfig.exe"), "/flushdns").Run() }
+// flushDNS blocks, so that it still happens when the program is exiting.
+func flushDNS() { hidden(system32("ipconfig.exe"), "/flushdns").Run() }
 
 // The reflected packets look inbound, so the relay needs a firewall exception.
 func allowFirewall() {
