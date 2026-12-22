@@ -15,8 +15,9 @@
         New-Item -ItemType Directory $dir -Force | Out-Null
 
         if (Get-Process HeroProxy -ErrorAction SilentlyContinue) {
-            Write-Host 'HeroProxy is running. Exit it from the tray to update.'
-            Start-Process $exe   # brings the open window to the front
+            Write-Host 'HeroProxy is running. Right-click its tray icon, choose Exit, then run this again.' -ForegroundColor Yellow
+            # Bring the open window to the front, if this copy is already installed.
+            if (Test-Path $exe) { Start-Process $exe }
             return
         }
 
