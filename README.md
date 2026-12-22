@@ -2,7 +2,17 @@
 
 Per-application proxy manager for Windows 10/11 (64-bit), written in Go. Reads Proxifier `.ppx` profiles.
 
-## Start
+## Install and update
+
+Run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/TechnoRed2026/heroproxy/main/install.ps1 | iex
+```
+
+The desktop shortcut it creates updates to the latest commit at each launch.
+
+## Manual start
 
 1. Run `setup.cmd` once. It downloads the WinDivert driver from its official GitHub release.
 2. Run `HeroProxy.exe` and accept the administrator prompt.
