@@ -1,0 +1,8 @@
+dist/
+*.exe
+*.old
+*.dll
+*.sys
+*.ppx
+*.log
+settings.json

@@ -1,0 +1,710 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+
+/* ---------- bridge to the Go side ---------- */
+const pending = new Map();
+let seq = 0;
+window.__hpReply = (id, ok, data) => {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  ok ? p[0](data) : p[1](new Error(data));
+};
+function rpc(method, args = {}) {
+  if (window.hpSend) {
+    return new Promise((res, rej) => { pending.set(++seq, [res, rej]); window.hpSend(seq, method, JSON.stringify(args)); });
+  }
+  return fetch("/rpc?m=" + method, { method: "POST", headers: { "X-HeroProxy": "1" }, body: JSON.stringify(args) })
+    .then(r => r.json()).then(r => { if (r.error) throw new Error(r.error); return r.data; });
+}
+function toast(text, type = "") {
+  const d = document.createElement("div");
+  d.className = type; d.textContent = text;
+  $("#toast").append(d);
+  setTimeout(() => d.remove(), type === "error" ? 7000 : 3500);
+}
+const call = (m, a) => rpc(m, a).catch(e => { toast(e.message, "error"); throw e; });
+
+/* ---------- icons ---------- */
+const icon = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
+const I = {
+  server: icon('<rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01"/>'),
+  rules: icon('<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>'),
+  dns: icon('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'),
+  open: icon('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  save: icon('<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM8 3v5h7V3M8 21v-7h8v7"/>'),
+  import: icon('<path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/>'),
+  check: icon('<path d="m5 12 4 4 10-10"/>'),
+  dot: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>',
+};
+
+/* ---------- state ---------- */
+let S = { conns: [], settings: { theme: "auto", toolbar: true, statusBar: true }, profiles: [], history: [], running: false };
+let P = null, rev = -1, lastSeq = 0, selected = 0, unlockShown = false;
+
+async function loadProfile(force) { if (!P || force) P = await call("getProfile"); }
+async function saveProfile(p) { await call("saveProfile", { profile: p }); P = p; }
+async function edit(fn) { await loadProfile(); const p = clone(P); if (fn(p) === false) return; await saveProfile(p); refresh(); }
+async function setting(patch) { await call("settings", { settings: { ...S.settings, ...patch } }); Object.assign(S.settings, patch); applySettings(); }
+
+/* ---------- formatting ---------- */
+function size(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"]; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < 3);
+  return n.toFixed(n < 100 ? 1 : 0) + " " + u[i];
+}
+const rate = n => size(n) + "/s";
+const dur = s => (s >= 3600 ? Math.floor(s / 3600) + ":" : "") + String(Math.floor(s / 60) % 60).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+
+/* ---------- menus ---------- */
+const SEP = "-";
+const item = (label, run, extra = {}) => ({ label, run, ...extra });
+const menus = {
+  File: () => [
+    item("New Profile", newProfile, { key: "Ctrl+N" }),
+    item("Load Profile", null, { sub: () => [...S.profiles.map(n => item(n, () => switchProfile(n), { radio: n === S.current })), SEP, item("Open profile folder", () => call("openFolder"))] }),
+    item("Save Profile As…", saveAs, { key: "Ctrl+S" }),
+    SEP,
+    item("Manage Profiles…", manageProfiles, { key: "Ctrl+M" }),
+    item("Import Profile…", () => importProfile(), { key: "Ctrl+O" }),
+    item("Export Profile…", exportProfile),
+    SEP,
+    item("Autostart", () => call("setAutostart", { on: !S.autostart }).then(refresh), { check: S.autostart }),
+    item("Check for Product Updates on Startup", () => setting({ checkUpdates: !S.settings.checkUpdates }), { check: S.settings.checkUpdates }),
+    item("Profile Auto Update…", autoUpdateDialog),
+    SEP,
+    item("Close HeroProxy Window", () => call("window", { mode: "close" })),
+    item("Exit", () => call("window", { mode: "exit" })),
+  ],
+  Profile: () => [
+    item("Proxy Servers…", proxiesDialog, { icon: I.server }),
+    item("Proxification Rules…", rulesDialog, { icon: I.rules }),
+    item("Name Resolution…", dnsDialog, { icon: I.dns }),
+    SEP,
+    item("Advanced", null, { sub: advancedMenu }),
+  ],
+  Log: () => [
+    item("Verbose Log", () => setting({ verbose: !S.settings.verbose }), { check: S.settings.verbose }),
+    item("Save Log to File", () => setting({ logFile: !S.settings.logFile }), { check: S.settings.logFile }),
+    item("Open Log Folder", () => call("openFolder")),
+    SEP,
+    item("Clear Log", () => call("clearLog").then(() => { $("#log").textContent = ""; })),
+  ],
+  View: () => [
+    item("Toolbar", () => setting({ toolbar: !S.settings.toolbar }), { check: S.settings.toolbar }),
+    item("Status Bar", () => setting({ statusBar: !S.settings.statusBar }), { check: S.settings.statusBar }),
+    item("Always on Top", () => setting({ onTop: !S.settings.onTop }), { check: S.settings.onTop }),
+    SEP,
+    item("Connections and Log", () => showTab("log")),
+    item("Traffic Graph", () => showTab("traffic")),
+    item("Statistics", () => showTab("stats")),
+    SEP,
+    item("Theme", null, { sub: () => [["auto", "Follow Windows"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => item(l, () => setting({ theme: v }), { radio: S.settings.theme === v })) }),
+    item("Close Button Hides to Tray", () => setting({ closeToTray: !S.settings.closeToTray }), { check: S.settings.closeToTray }),
+    item("Start Proxifying on Launch", () => setting({ startEngine: !S.settings.startEngine }), { check: S.settings.startEngine }),
+  ],
+  Help: () => [
+    item("Check for Updates", () => call("checkUpdate").then(m => toast(m))),
+    item("About HeroProxy", about),
+  ],
+};
+function advancedMenu() {
+  const o = P.options;
+  const udp = (mode, label) => item(label, () => edit(p => { p.options.udpMode = mode; }), { radio: o.udpMode === mode });
+  const tog = (k, label) => item(label, () => edit(p => { p.options[k] = !p.options[k]; }), { check: o[k] });
+  return [
+    item("Passwords Encryption…", encryptionDialog),
+    item("Services and Other Users…", () => optionsDialog("Services and Other Users", [["services", "Handle connections of Windows services", "Processes running in session 0 are matched against your rules."], ["otherUsers", "Handle connections of other users", "Includes programs started under a different Windows account."]])),
+    item("HTTP Proxy Servers…", () => optionsDialog("HTTP Proxy Servers", [["httpProxies", "Enable HTTP proxy servers", "Plain HTTP proxies can only carry web traffic on port 80. For everything else use SOCKS or HTTPS (CONNECT)."]])),
+    SEP,
+    item("DNS and IP Leak Prevention Mode", () => edit(p => { p.options.leakPrevention = !p.options.leakPrevention; }), { check: o.leakPrevention }),
+    SEP,
+    item("Handle Direct Connections", () => edit(p => { p.options.handleDirect = !p.options.handleDirect; }), { check: o.handleDirect }),
+    SEP,
+    udp("mode_bypass", "Bypass UDP Traffic"),
+    udp("mode_block_quic", "Block Traffic to UDP Port 443 (QUIC) if Matched the Rule"),
+    udp("mode_block_all", "Block Traffic to All UDP Ports if Matched the Rule"),
+    SEP,
+    tog("blockNonA", "Block Non A/AAAA Queries if DNS through Proxy"),
+    SEP,
+    tog("connLoop", "Infinite Connection Loop Detection"),
+    tog("nameLoop", "Infinite Name Resolution Loop Detection"),
+  ];
+}
+
+function closeMenus() { $("#popup").textContent = ""; $$("#menubar button").forEach(b => b.classList.remove("open")); }
+function showMenu(items, x, y, depth = 0) {
+  $$("#popup .menu").slice(depth).forEach(m => m.remove());
+  const m = document.createElement("div");
+  m.className = "menu";
+  for (const it of items) {
+    if (it === SEP) { m.insertAdjacentHTML("beforeend", '<div class="msep"></div>'); continue; }
+    const d = document.createElement("div");
+    d.className = "mi" + (it.disabled ? " disabled" : "");
+    const mark = it.check ? I.check : it.radio ? I.dot : it.icon || "";
+    d.innerHTML = `<span class="mk">${mark}</span><span>${esc(it.label)}</span>` + (it.sub ? '<span class="sub">›</span>' : it.key ? `<span class="key">${it.key}</span>` : "");
+    d.onmouseenter = () => {
+      $$(".mi", m).forEach(e => e.classList.remove("open"));
+      $$("#popup .menu").slice(depth + 1).forEach(e => e.remove());
+      if (it.sub) { d.classList.add("open"); const r = d.getBoundingClientRect(); showMenu(it.sub(), r.right + 2, r.top - 6, depth + 1); }
+    };
+    d.onclick = () => { if (it.sub) return; closeMenus(); it.run(); };
+    m.append(d);
+  }
+  $("#popup").append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
+  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + "px";
+}
+async function openMenu(btn) {
+  if (btn.textContent === "Profile") await loadProfile();
+  closeMenus();
+  btn.classList.add("open");
+  const r = btn.getBoundingClientRect();
+  showMenu(menus[btn.textContent](), r.left, r.bottom + 2);
+}
+for (const name of Object.keys(menus)) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => b.classList.contains("open") ? closeMenus() : openMenu(b);
+  b.onmouseenter = () => { if ($("#menubar .open") && !b.classList.contains("open")) openMenu(b); };
+  $("#menubar").append(b);
+}
+document.addEventListener("mousedown", e => { if (!e.target.closest("#popup,#menubar")) closeMenus(); });
+
+/* ---------- dialogs ---------- */
+function dialog(title, body, buttons, wide) {
+  const m = document.createElement("div");
+  m.className = "modal";
+  m.innerHTML = `<div class="dialog${wide ? " wide" : ""}" role="dialog" aria-modal="true"><h2>${esc(title)}</h2><div class="dbody">${body}</div><div class="dfoot"></div></div>`;
+  m.close = () => m.remove();
+  for (const [label, run, cls] of buttons) {
+    const b = document.createElement("button");
+    b.className = "btn " + (cls || ""); b.textContent = label;
+    b.onclick = async () => { if (!run || (await run(m)) !== false) m.close(); };
+    $(".dfoot", m).append(b);
+  }
+  $("#overlay").append(m);
+  const f = $(".dbody input:not([type=checkbox]):not([type=radio]), .dbody textarea", m);
+  if (f) f.focus();
+  return m;
+}
+const confirmBox = (title, text, yes) => new Promise(res => dialog(title, `<div>${esc(text)}</div>`, [["Cancel", () => res(false)], [yes, () => res(true), "primary"]]));
+const prompt2 = (title, label, value = "", type = "text") => new Promise(res => {
+  const m = dialog(title, `<div class="form"><label>${esc(label)}</label><input id="pv" type="${type}" value="${esc(value)}"></div>`,
+    [["Cancel", () => res(null)], ["OK", d => { res($("#pv", d).value.trim()); }, "primary"]]);
+  $("#pv", m).onkeydown = e => { if (e.key === "Enter") $(".primary", m).click(); };
+});
+const checkRow = (id, label, on, help) => `<label class="check"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span>${esc(label)}${help ? `<br><span class="muted">${esc(help)}</span>` : ""}</span></label>`;
+
+async function optionsDialog(title, fields) {
+  await loadProfile();
+  dialog(title, fields.map(([k, l, h]) => checkRow("o_" + k, l, P.options[k], h)).join(""), [
+    ["Cancel"], ["OK", d => edit(p => { for (const [k] of fields) p.options[k] = $("#o_" + k, d).checked; }), "primary"]]);
+}
+
+const proxyName = x => x.label || x.address + ":" + x.port;
+const nextID = p => Math.max(99, ...p.proxies.map(x => x.id), ...p.chains.map(x => x.id)) + 1;
+function actionOptions(p, r) {
+  const cur = r.action + (r.action === "Proxy" || r.action === "Chain" ? ":" + r.ref : "");
+  const list = [["Direct", "Direct"], ["Block", "Block"],
+    ...p.proxies.map(x => ["Proxy:" + x.id, `Proxy ${x.type} ${proxyName(x)}`]),
+    ...p.chains.map(x => ["Chain:" + x.id, "Chain " + x.name])];
+  if (!list.some(([v]) => v === cur)) list.push([cur, "(missing server)"]);
+  return list.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+}
+function setAction(r, v) { const [a, id] = v.split(":"); r.action = a; r.ref = Number(id || 0); }
+
+/* A selectable table inside a dialog. */
+function picker(el, heads, rows, sel, onSel, onDbl) {
+  el.innerHTML = `<table class="grid"><thead><tr>${heads.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r, i) => `<tr data-i="${i}" class="${i === sel ? "sel" : ""}">${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  $$("tbody tr", el).forEach(tr => {
+    tr.onclick = e => { if (e.target.closest("input,select")) return; $$("tbody tr", el).forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); onSel(+tr.dataset.i); };
+    tr.ondblclick = e => { if (!e.target.closest("input,select") && onDbl) onDbl(+tr.dataset.i); };
+  });
+}
+
+async function proxiesDialog() {
+  await loadProfile();
+  const p = clone(P);
+  let si = p.proxies.length ? 0 : -1, ci = p.chains.length ? 0 : -1;
+  const m = dialog("Proxy Servers", `
+    <div class="box" id="plist"></div>
+    <div class="row"><button class="btn" id="padd">Add…</button><button class="btn" id="pedit">Edit…</button><button class="btn danger" id="pdel">Remove</button><button class="btn" id="pchk">Check…</button></div>
+    <b>Proxy chains</b>
+    <div class="box" id="chlist"></div>
+    <div class="row"><button class="btn" id="cadd">Create…</button><button class="btn" id="cedit">Edit…</button><button class="btn danger" id="cdel">Remove</button></div>`,
+    [["Cancel"], ["OK", async () => { await saveProfile(p); refresh(); }, "primary"]], true);
+  const draw = () => {
+    picker($("#plist", m), ["Name", "Address", "Port", "Protocol", "Login"], p.proxies.map(x => [esc(x.label || "—"), esc(x.address), x.port, esc(x.type), x.auth ? esc(x.username) : "—"]), si, i => { si = i; }, () => $("#pedit", m).click());
+    picker($("#chlist", m), ["Name", "Type", "Proxies"], p.chains.map(c => [esc(c.name), esc(c.type.replace("_", " ")), esc(c.items.filter(i => i.enabled).map(i => { const x = p.proxies.find(q => q.id === i.id); return x ? proxyName(x) : "?"; }).join(c.type === "simple" ? " → " : ", "))]), ci, i => { ci = i; }, () => $("#cedit", m).click());
+  };
+  $("#padd", m).onclick = () => proxyEditor(null, async x => {
+    x.id = nextID(p); p.proxies.push(x); si = p.proxies.length - 1; draw();
+    const def = p.rules[p.rules.length - 1];
+    if (p.proxies.length === 1 && def.action === "Direct" && await confirmBox("Default rule", "Send all traffic through this proxy by default?", "Use by default")) { def.action = "Proxy"; def.ref = x.id; }
+  });
+  $("#pedit", m).onclick = () => { if (p.proxies[si]) proxyEditor(p.proxies[si], x => { p.proxies[si] = x; draw(); }); };
+  $("#pchk", m).onclick = () => { if (p.proxies[si]) checkDialog(p.proxies[si]); };
+  $("#pdel", m).onclick = async () => {
+    const x = p.proxies[si];
+    if (!x || !await confirmBox("Remove proxy", `Remove ${proxyName(x)}? Rules that use it will become Direct.`, "Remove")) return;
+    p.proxies.splice(si, 1);
+    p.rules.forEach(r => { if (r.action === "Proxy" && r.ref === x.id) setAction(r, "Direct"); });
+    p.chains.forEach(c => { c.items = c.items.filter(i => i.id !== x.id); });
+    si = Math.min(si, p.proxies.length - 1); draw();
+  };
+  $("#cadd", m).onclick = () => { if (!p.proxies.length) return toast("Add a proxy server first"); chainEditor(p, null, c => { c.id = nextID(p); p.chains.push(c); ci = p.chains.length - 1; draw(); }); };
+  $("#cedit", m).onclick = () => { if (p.chains[ci]) chainEditor(p, p.chains[ci], c => { p.chains[ci] = c; draw(); }); };
+  $("#cdel", m).onclick = () => {
+    const c = p.chains[ci];
+    if (!c) return;
+    p.chains.splice(ci, 1);
+    p.rules.forEach(r => { if (r.action === "Chain" && r.ref === c.id) setAction(r, "Direct"); });
+    ci = Math.min(ci, p.chains.length - 1); draw();
+  };
+  draw();
+}
+
+function readProxy(d, base) {
+  const x = { ...base, address: $("#xa", d).value.trim(), port: Number($("#xp", d).value), type: $("#xt", d).value, label: $("#xl", d).value.trim(), auth: $("#xauth", d).checked, username: $("#xu", d).value, password: $("#xw", d).value };
+  const bad = !x.address || /[\s\/]/.test(x.address) || !(x.port >= 1 && x.port <= 65535);
+  if (bad) toast("Enter a server address and a port from 1 to 65535", "error");
+  return bad ? null : x;
+}
+function proxyEditor(cur, done) {
+  const x = cur ? clone(cur) : { type: "SOCKS5", address: "", port: 1080, auth: false, username: "", password: "", label: "", flags: "48", id: 0 };
+  const m = dialog(cur ? "Edit Proxy Server" : "Add Proxy Server", `
+    <div class="form">
+      <label>Address</label><input id="xa" type="text" value="${esc(x.address)}" placeholder="127.0.0.1 or proxy.example.com" spellcheck="false">
+      <label>Port</label><input id="xp" type="number" min="1" max="65535" value="${x.port}">
+      <label>Protocol</label><select id="xt">${[["SOCKS5", "SOCKS version 5"], ["SOCKS4", "SOCKS version 4"], ["SOCKS4A", "SOCKS version 4a"], ["HTTPS", "HTTPS (CONNECT)"], ["HTTP", "HTTP (port 80 only)"]].map(([v, l]) => `<option value="${v}" ${v === x.type ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label>Label</label><input id="xl" type="text" value="${esc(x.label)}" placeholder="Optional name">
+      <label>Login</label><label class="check"><input type="checkbox" id="xauth" ${x.auth ? "checked" : ""}>Use authentication</label>
+      <label>Username</label><input id="xu" type="text" value="${esc(x.username)}" autocomplete="off">
+      <label>Password</label><input id="xw" type="password" value="${esc(x.password)}" autocomplete="new-password">
+    </div>`,
+    [["Check…", d => { const v = readProxy(d, x); if (v) checkDialog(v); return false; }], ["Cancel"], ["OK", d => { const v = readProxy(d, x); if (!v) return false; done(v); }, "primary"]]);
+  const sync = () => { $("#xu", m).disabled = $("#xw", m).disabled = !$("#xauth", m).checked; };
+  $("#xauth", m).onchange = sync; sync();
+}
+
+function checkDialog(px) {
+  const m = dialog("Proxy Checker", `<div>Testing <b>${esc(proxyName(px))}</b></div>
+    <div class="form"><label>Test host</label><input id="kh" type="text" value="www.google.com"><label>Test port</label><input id="kp" type="number" value="80"></div><div id="kr" class="muted"></div>`,
+    [["Close"], ["Run test", async d => {
+      const r = $("#kr", d); r.className = "muted"; r.textContent = "Connecting…";
+      try { r.textContent = await rpc("check", { proxy: px, host: $("#kh", d).value.trim(), port: Number($("#kp", d).value) }); r.className = "ok"; }
+      catch (e) { r.textContent = "Failed: " + e.message; r.className = "err"; }
+      return false;
+    }, "primary"]]);
+  $(".primary", m).click();
+}
+
+function chainEditor(p, cur, done) {
+  const c = cur ? clone(cur) : { type: "simple", name: "Chain " + (p.chains.length + 1), items: [], id: 0 };
+  const order = [...c.items.map(i => ({ ...i })), ...p.proxies.filter(x => !c.items.some(i => i.id === x.id)).map(x => ({ id: x.id, enabled: false }))];
+  let sel = 0;
+  const m = dialog(cur ? "Edit Proxy Chain" : "Create Proxy Chain", `
+    <div class="form"><label>Name</label><input id="cn" type="text" value="${esc(c.name)}">
+    <label>Type</label><select id="ct">${[["simple", "Simple chain (through each in order)"], ["redundancy", "Redundancy (first one that works)"], ["load_balancing", "Load balancing (take turns)"]].map(([v, l]) => `<option value="${v}" ${v === c.type ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+    <div class="box" id="cl"></div>
+    <div class="row"><button class="btn" id="cu">Move up</button><button class="btn" id="cd">Move down</button></div>`,
+    [["Cancel"], ["OK", d => {
+      const name = $("#cn", d).value.trim(), items = order.filter(i => i.enabled);
+      if (!name || !items.length) { toast("Give the chain a name and tick at least one proxy", "error"); return false; }
+      done({ ...c, name, type: $("#ct", d).value, items });
+    }, "primary"]]);
+  const draw = () => {
+    picker($("#cl", m), ["Use", "Proxy"], order.map((i, n) => { const x = p.proxies.find(q => q.id === i.id); return [`<input type="checkbox" data-n="${n}" ${i.enabled ? "checked" : ""}>`, x ? esc(x.type + " " + proxyName(x)) : "?"]; }), sel, i => { sel = i; });
+    $$("#cl input", m).forEach(b => { b.onchange = () => { order[b.dataset.n].enabled = b.checked; }; });
+  };
+  const move = d => { const j = sel + d; if (j < 0 || j >= order.length) return; [order[sel], order[j]] = [order[j], order[sel]]; sel = j; draw(); };
+  $("#cu", m).onclick = () => move(-1); $("#cd", m).onclick = () => move(1);
+  draw();
+}
+
+const isDefault = (p, i) => i === p.rules.length - 1;
+async function rulesDialog() {
+  await loadProfile();
+  const p = clone(P);
+  let sel = 0;
+  const m = dialog("Proxification Rules", `
+    <div class="muted">Rules are checked from top to bottom. The first match wins.</div>
+    <div class="box" id="rl" style="max-height:380px;min-height:200px"></div>
+    <div class="row"><button class="btn" id="ra">Add…</button><button class="btn" id="rc">Clone</button><button class="btn" id="re">Edit…</button><button class="btn danger" id="rd">Remove</button><span class="spacer"></span><button class="btn" id="ru">▲ Up</button><button class="btn" id="rn">▼ Down</button></div>`,
+    [["Cancel"], ["OK", async () => { await saveProfile(p); refresh(); }, "primary"]], true);
+  const draw = () => {
+    picker($("#rl", m), ["On", "Rule name", "Applications", "Target hosts", "Ports", "Action"], p.rules.map((r, i) => [
+      `<input type="checkbox" data-n="${i}" ${r.enabled ? "checked" : ""} ${isDefault(p, i) ? "disabled" : ""}>`, esc(r.name), `<span title="${esc(r.apps)}">${esc(r.apps || "Any")}</span>`, `<span title="${esc(r.targets)}">${esc(r.targets || "Any")}</span>`, esc(r.ports || "Any"), `<select data-n="${i}">${actionOptions(p, r)}</select>`]), sel, i => { sel = i; }, i => { sel = i; $("#re", m).click(); });
+    const cols = $("table", m); cols.insertAdjacentHTML("afterbegin", '<colgroup><col style="width:44px"><col style="width:18%"><col style="width:24%"><col style="width:22%"><col style="width:10%"><col></colgroup>');
+    $$("#rl input", m).forEach(b => { b.onchange = () => { p.rules[b.dataset.n].enabled = b.checked; }; });
+    $$("#rl select", m).forEach(s => { s.style.width = "100%"; s.onchange = () => setAction(p.rules[s.dataset.n], s.value); });
+  };
+  const insert = r => { const at = p.rules.length - 1; p.rules.splice(at, 0, r); sel = at; draw(); };
+  $("#ra", m).onclick = () => ruleEditor(p, null, insert);
+  $("#rc", m).onclick = () => { if (!isDefault(p, sel)) insert({ ...clone(p.rules[sel]), name: p.rules[sel].name + " copy" }); };
+  $("#re", m).onclick = () => ruleEditor(p, p.rules[sel], r => { p.rules[sel] = r; draw(); }, isDefault(p, sel));
+  $("#rd", m).onclick = () => { if (!isDefault(p, sel)) { p.rules.splice(sel, 1); draw(); } };
+  const move = d => { const j = sel + d; if (j < 0 || isDefault(p, sel) || j >= p.rules.length - 1) return; [p.rules[sel], p.rules[j]] = [p.rules[j], p.rules[sel]]; sel = j; draw(); };
+  $("#ru", m).onclick = () => move(-1); $("#rn", m).onclick = () => move(1);
+  draw();
+}
+
+function ruleEditor(p, cur, done, def) {
+  const r = cur ? clone(cur) : { enabled: true, name: "New rule", apps: "", targets: "", ports: "", action: p.proxies.length ? "Proxy" : "Direct", ref: p.proxies[0]?.id || 0 };
+  const dis = def ? "disabled" : "";
+  const m = dialog(cur ? "Edit Proxification Rule" : "Add Proxification Rule", `
+    <div class="form"><label>Name</label><input id="rnm" type="text" value="${esc(r.name)}" ${dis}><label>Enabled</label><input id="ren" type="checkbox" style="justify-self:start" ${r.enabled ? "checked" : ""} ${dis}></div>
+    <label>Applications <span class="muted">— example: chrome.exe; "my app.exe"; *game*.exe (empty means any)</span></label>
+    <textarea id="rap" spellcheck="false" ${dis}>${esc(r.apps)}</textarea>
+    ${def ? "" : '<div class="row"><button class="btn" id="rbr">Browse…</button><select id="rrun" style="flex:1"><option value="">Add a running application…</option></select></div>'}
+    <label>Target hosts <span class="muted">— example: *.example.com; 192.168.*.*; 10.0.0.1-10.0.0.9; 10.0.0.0/8</span></label>
+    <textarea id="rtg" spellcheck="false" ${dis}>${esc(r.targets)}</textarea>
+    <div class="form"><label>Target ports</label><input id="rpt" type="text" value="${esc(r.ports)}" placeholder="80; 443; 8000-9000" ${dis}><label>Action</label><select id="rac">${actionOptions(p, r)}</select></div>`,
+    [["Cancel"], ["OK", d => {
+      const out = { ...r, name: $("#rnm", d).value.trim() || "Rule", enabled: $("#ren", d).checked, apps: $("#rap", d).value.trim(), targets: $("#rtg", d).value.trim(), ports: $("#rpt", d).value.trim() };
+      if (!/^[\d\s;,\-]*$/.test(out.ports)) { toast("Target ports may only contain numbers, ranges and separators", "error"); return false; }
+      if (!def && out.name.toLowerCase() === "default") { toast("The name Default is reserved", "error"); return false; }
+      setAction(out, $("#rac", d).value); done(out);
+    }, "primary"]]);
+  $("#rpt", m).oninput = e => e.target.classList.toggle("invalid", !/^[\d\s;,\-]*$/.test(e.target.value));
+  if (def) return;
+  const add = n => { if (!n) return; const t = $("#rap", m); const q = /[\s;,]/.test(n) ? `"${n}"` : n; t.value = t.value.trim() ? t.value.trim().replace(/;$/, "") + "; " + q : q; };
+  $("#rbr", m).onclick = () => call("browseApp").then(add);
+  call("apps").then(list => { $("#rrun", m).insertAdjacentHTML("beforeend", (list || []).map(a => `<option>${esc(a)}</option>`).join("")); });
+  $("#rrun", m).onchange = e => { add(e.target.value); e.target.value = ""; };
+}
+
+async function dnsDialog() {
+  await loadProfile();
+  const o = P.options;
+  const m = dialog("Name Resolution", `
+    ${checkRow("da", "Detect DNS settings automatically", o.autoDNS, "Hostnames go to the proxy when the Default rule uses a proxy.")}
+    ${checkRow("dv", "Resolve hostnames through proxy", o.dnsViaProxy)}
+    <div class="indent">${checkRow("dt", "Try local DNS first", o.tryLocalFirst)}</div>
+    <label>Exclusion list <span class="muted">(these names are always resolved locally)</span></label>
+    <textarea id="dx" spellcheck="false">${esc(o.exclusions)}</textarea>`,
+    [["Cancel"], ["OK", d => edit(p => Object.assign(p.options, { autoDNS: $("#da", d).checked, dnsViaProxy: $("#dv", d).checked, tryLocalFirst: $("#dt", d).checked, exclusions: $("#dx", d).value.trim() })), "primary"]]);
+  const sync = () => { $("#dv", m).disabled = $("#da", m).checked; $("#dt", m).disabled = $("#da", m).checked || !$("#dv", m).checked; };
+  $("#da", m).onchange = $("#dv", m).onchange = sync; sync();
+}
+
+async function encryptionDialog() {
+  await loadProfile();
+  const cur = P.options.encryption;
+  const radio = (v, l, h) => `<label class="check"><input type="radio" name="enc" value="${v}" ${cur === v ? "checked" : ""}><span>${l}<br><span class="muted">${h}</span></span></label>`;
+  dialog("Passwords Encryption", `
+    ${radio("disabled", "Do not encrypt", "Proxy passwords are stored as plain text in the profile.")}
+    ${radio("heroproxy-user", "Current Windows user", "Only this account on this computer can read them.")}
+    ${radio("heroproxy-master", "Master password", "AES-256. You are asked for it when HeroProxy starts.")}
+    <div class="form indent"><label>Password</label><input id="m1" type="password"><label>Repeat</label><input id="m2" type="password"></div>`,
+    [["Cancel"], ["OK", async d => {
+      const mode = $("input[name=enc]:checked", d).value, a = $("#m1", d).value;
+      if (mode === "heroproxy-master" && (!a || a !== $("#m2", d).value)) { toast("The two passwords must match", "error"); return false; }
+      await call("setEncryption", { mode, master: a }); await loadProfile(true);
+    }, "primary"]]);
+}
+
+async function newProfile() {
+  const n = await prompt2("New Profile", "Profile name", "New profile");
+  if (n) await call("new", { name: n }).then(refresh);
+}
+async function saveAs() {
+  const n = await prompt2("Save Profile As", "Profile name", S.current);
+  if (!n) return;
+  if (n !== S.current && S.profiles.includes(n) && !await confirmBox("Replace profile", `"${n}" already exists. Replace it?`, "Replace")) return;
+  await call("saveAs", { name: n }); toast("Profile saved"); refresh();
+}
+async function switchProfile(name, master = "") {
+  try { await rpc("load", { name, master }); refresh(); }
+  catch (e) {
+    if (!/master password/i.test(e.message)) return toast(e.message, "error");
+    const pw = await prompt2(`Unlock "${name}"`, "Master password", "", "password");
+    if (pw) switchProfile(name, pw);
+  }
+}
+async function importProfile(path = "", master = "") {
+  const r = await call("import", { path, master });
+  if (r.needMaster) {
+    const pw = await prompt2("Protected profile", "Master password", "", "password");
+    if (pw) importProfile(r.needMaster, pw);
+    return;
+  }
+  if (!r.name) return;
+  await refresh(); await loadProfile(true);
+  const summary = `Imported “${r.name}”: ${P.proxies.length} proxy server(s), ${P.chains.length} chain(s), ${P.rules.length} rule(s).`;
+  dialog("Profile imported", `<div>${esc(summary)}</div>${(r.warnings || []).map(w => `<div class="err">${esc(w)}</div>`).join("")}`, [["OK", null, "primary"]]);
+}
+const exportProfile = () => call("export").then(p => { if (p) toast("Exported to " + p); });
+
+function manageProfiles() {
+  let sel = Math.max(0, S.profiles.indexOf(S.current));
+  const m = dialog("Manage Profiles", `<div class="box" id="ml"></div>
+    <div class="row"><button class="btn" id="mlo">Load</button><button class="btn" id="mrn">Rename…</button><button class="btn" id="mdu">Duplicate</button><button class="btn danger" id="mde">Delete</button></div>`, [["Close", null, "primary"]]);
+  const draw = () => picker($("#ml", m), ["Profile", ""], S.profiles.map(n => [esc(n), n === S.current ? "active" : ""]), sel, i => { sel = i; }, i => switchProfile(S.profiles[i]).then(draw));
+  const act = async fn => { const n = S.profiles[sel]; if (!n) return; await fn(n); await refresh(); sel = Math.min(sel, S.profiles.length - 1); draw(); };
+  $("#mlo", m).onclick = () => act(n => switchProfile(n));
+  $("#mrn", m).onclick = () => act(async n => { const to = await prompt2("Rename profile", "New name", n); if (to && to !== n) await call("rename", { name: n, to }); });
+  $("#mdu", m).onclick = () => act(n => call("duplicate", { name: n }));
+  $("#mde", m).onclick = () => act(async n => { if (await confirmBox("Delete profile", `Delete "${n}" permanently?`, "Delete")) await call("delete", { name: n }); });
+  draw();
+}
+
+async function autoUpdateDialog() {
+  await loadProfile();
+  const o = P.options;
+  const read = p => { p.options.updateURL = $("#uu").value.trim(); p.options.updateHours = Math.max(0, Number($("#uh").value) || 0); };
+  dialog("Profile Auto Update", `
+    <div class="muted">Downloads rules and servers from a .ppx file on a web server. Proxy logins saved here are kept. Use an https address you control, because whoever serves this file decides where your traffic goes.</div>
+    <div class="form"><label>Address</label><input id="uu" type="text" value="${esc(o.updateURL)}" placeholder="https://example.com/profile.ppx">
+    <label>Every (hours)</label><input id="uh" type="number" min="0" value="${o.updateHours || 0}"></div><div class="muted">0 hours turns automatic updates off.</div>`,
+    [["Update now", async () => { await edit(read); await call("updateProfile"); toast("Profile updated"); refresh(); return false; }], ["Cancel"], ["OK", () => edit(read), "primary"]]);
+}
+
+function about() {
+  dialog("About HeroProxy", `<div><b style="font-size:20px">HeroProxy ${esc(S.version)}</b></div>
+    <div>A per-application proxy manager for Windows that reads Proxifier profiles.</div>
+    <div class="muted">Traffic capture uses WinDivert by basil00 (LGPLv3 / GPLv2). HeroProxy is not affiliated with Proxifier or Initex.</div>`, [["OK", null, "primary"]]);
+}
+
+/* ---------- toolbar ---------- */
+function drawToolbar() {
+  const t = $("#toolbar");
+  t.innerHTML = `
+    <button class="tb" id="t_px" title="Proxy Servers">${I.server}Proxies</button>
+    <button class="tb" id="t_ru" title="Proxification Rules">${I.rules}Rules</button>
+    <button class="tb" id="t_dn" title="Name Resolution">${I.dns}DNS</button>
+    <span class="vsep"></span>
+    <button class="tb" id="t_im" title="Import Profile (Ctrl+O)">${I.import}Import</button>
+    <button class="tb" id="t_sv" title="Save Profile As (Ctrl+S)">${I.save}</button>
+    <select id="t_pf" title="Active profile"></select>
+    <span class="spacer"></span>
+    <button class="power" id="t_on"><span class="dot"></span><span></span></button>`;
+  $("#t_px").onclick = proxiesDialog; $("#t_ru").onclick = rulesDialog; $("#t_dn").onclick = dnsDialog;
+  $("#t_im").onclick = () => importProfile(); $("#t_sv").onclick = saveAs;
+  $("#t_pf").onchange = e => switchProfile(e.target.value);
+  $("#t_on").onclick = async () => {
+    const b = $("#t_on");
+    b.disabled = true; b.lastElementChild.textContent = S.running ? "Stopping…" : "Starting…";
+    try { await call(S.running ? "stop" : "start"); }
+    finally { b.disabled = false; await refresh(); }
+  };
+}
+
+/* ---------- main views ---------- */
+/* The connection table is virtual: only the rows on screen exist in the page,
+   and a cell is written only when its text changes. */
+const ROW = 26, pool = [];
+let view = [], padTop, padBottom, overTable = false, frame = 0;
+
+function makeRow() {
+  const tr = document.createElement("tr");
+  tr.innerHTML = '<td><div class="app"><span class="badge"></span><span><span></span> <span class="muted"></span></span></div></td><td></td><td></td><td><span></span> <span class="muted"></span></td><td class="num"></td><td class="num"></td>';
+  const td = tr.children, app = td[0].firstChild;
+  return { tr, td, badge: app.firstChild, name: app.lastChild.children[0], pid: app.lastChild.children[1], rule: td[3].children[0], via: td[3].children[1], seen: {} };
+}
+function set(r, key, value, apply) {
+  if (r.seen[key] !== value) { r.seen[key] = value; apply(value); }
+}
+function fill(r, c) {
+  const st = c.status === "open" ? dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
+  const none = c.status === "direct" || c.status === "blocked";
+  set(r, "id", c.id, v => { r.tr.dataset.id = v; });
+  set(r, "cls", (c.status === "closed" ? "closed " : "") + (c.id === selected ? "sel" : ""), v => { r.tr.className = v; });
+  set(r, "app", c.app, v => { r.name.textContent = v; r.badge.textContent = v[0] || ""; r.badge.style.background = `hsl(${hue(v)} 55% 48%)`; });
+  set(r, "pid", c.pid, v => { r.pid.textContent = `(${v})`; });
+  set(r, "path", c.path, v => { r.td[0].title = v; });
+  set(r, "target", c.target, v => { r.td[1].textContent = v; });
+  set(r, "ip", c.target + " — " + c.ip, v => { r.td[1].title = v; });
+  set(r, "status", c.status, v => { r.td[2].className = "st-" + v; });
+  set(r, "st", st, v => { r.td[2].textContent = v; });
+  set(r, "err", c.error, v => { r.td[2].title = v; });
+  set(r, "rule", c.rule, v => { r.rule.textContent = v; });
+  set(r, "via", c.via, v => { r.via.textContent = ": " + v; });
+  set(r, "full", c.rule + " : " + c.via, v => { r.td[3].title = v; });
+  set(r, "sent", none ? "—" : size(c.sent), v => { r.td[4].textContent = v; });
+  set(r, "recv", none ? "—" : size(c.recv), v => { r.td[5].textContent = v; });
+}
+function renderRows() {
+  const body = $("#ctable tbody"), sc = $("#cscroll");
+  if (!padTop) {
+    padTop = document.createElement("tr"); padBottom = document.createElement("tr");
+    for (const p of [padTop, padBottom]) { p.className = "pad"; p.innerHTML = '<td colspan="6"></td>'; }
+    body.append(padTop, padBottom);
+  }
+  const first = Math.max(0, Math.min(Math.floor(sc.scrollTop / ROW) - 4, view.length - 1));
+  const count = Math.max(0, Math.min(view.length - first, Math.ceil(sc.clientHeight / ROW) + 8));
+  while (pool.length < count) pool.push(makeRow());
+  padTop.firstChild.style.height = first * ROW + "px";
+  padBottom.firstChild.style.height = (view.length - first - count) * ROW + "px";
+  pool.forEach((r, i) => {
+    if (i >= count) return r.tr.remove();
+    fill(r, view[first + i]);
+    if (!r.tr.isConnected) body.insertBefore(r.tr, padBottom);
+  });
+}
+function drawConns() {
+  const sc = $("#cscroll");
+  const atEnd = !overTable && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  const q = $("#filter").value.toLowerCase();
+  let conns = S.conns;
+  // Rows do not disappear while the pointer is over them.
+  if (overTable && !q) {
+    const live = new Set(conns.map(c => c.id));
+    const kept = view.filter(c => !live.has(c.id)).map(c => ({ ...c, status: c.status === "open" ? "closed" : c.status }));
+    if (kept.length) conns = [...conns, ...kept].sort((a, b) => a.id - b.id);
+  }
+  view = q ? conns.filter(c => (c.app + " " + c.target + " " + c.rule + " " + c.via).toLowerCase().includes(q)) : conns;
+  renderRows();
+  if (atEnd) { sc.scrollTop = view.length * ROW; renderRows(); }
+  const e = $("#empty");
+  e.style.display = view.length ? "none" : "flex";
+  if (!view.length) html(e, q && S.conns.length ? "<div>No connections match the filter</div>" : S.running ? "<div>Waiting for connections…</div>" : "<div><b>Proxifying is off</b></div><div>Turn it on with the button at the top right.</div>");
+  text($("#ccount"), S.conns.length ? S.active + " active" : "");
+}
+const written = new WeakMap();
+function html(el, v) { if (written.get(el) !== v) { written.set(el, v); el.innerHTML = v; } }
+function text(el, v) { if (el.textContent !== v) el.textContent = v; }
+const redrawRows = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; renderRows(); }); };
+$("#cscroll").addEventListener("scroll", redrawRows, { passive: true });
+$("#cscroll").onmouseenter = () => { overTable = true; };
+$("#cscroll").onmouseleave = () => { overTable = false; };
+addEventListener("resize", () => { redrawRows(); if (tab === "traffic") drawGraph(); });
+$("#ctable tbody").onclick = e => { const tr = e.target.closest("tr"); if (tr?.dataset.id) { selected = +tr.dataset.id; renderRows(); } };
+$("#ctable tbody").oncontextmenu = e => {
+  e.preventDefault();
+  const tr = e.target.closest("tr"); if (!tr?.dataset.id) return;
+  selected = +tr.dataset.id;
+  const c = view.find(x => x.id === selected); if (!c) return;
+  renderRows(); closeMenus();
+  const host = c.target.replace(/:\d+$/, "").replace(/[\[\]]/g, "");
+  const make = async (name, apps, targets) => {
+    await loadProfile();
+    const p = clone(P);
+    ruleEditor(p, { enabled: true, name, apps, targets, ports: "", action: p.proxies.length ? "Proxy" : "Direct", ref: p.proxies[0]?.id || 0 }, async r => { p.rules.unshift(r); await saveProfile(p); toast("Rule added at the top"); });
+  };
+  showMenu([
+    item("Close Connection", () => call("kill", { id: c.id }), { disabled: c.status !== "open" && c.status !== "connecting" }),
+    SEP,
+    item("New rule for " + c.app + "…", () => make(c.app.replace(/\.exe$/i, ""), c.app.includes(" ") ? `"${c.app}"` : c.app, "")),
+    item("New rule for " + host + "…", () => make(host, "", host)),
+    SEP,
+    item("Copy Target", () => navigator.clipboard.writeText(c.target).catch(() => toast("Could not copy", "error"))),
+  ], e.clientX, e.clientY);
+};
+$("#filter").oninput = drawConns;
+
+function addLog(entries) {
+  if (!entries.length) return;
+  const l = $("#log");
+  const atEnd = l.scrollTop + l.clientHeight >= l.scrollHeight - 6;
+  lastSeq = entries[entries.length - 1].seq;
+  l.insertAdjacentHTML("beforeend", entries.slice(-400).map(e => `<div class="${esc(e.level)}"><time>[${esc(e.time)}]</time>${esc(e.text)}</div>`).join(""));
+  while (l.childElementCount > 400) l.firstChild.remove();
+  if (atEnd) l.scrollTop = l.scrollHeight;
+}
+
+function drawGraph() {
+  const c = $("#graph"), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio || 1;
+  if (!w || !h) return;
+  c.width = w * d; c.height = h * d;
+  const g = c.getContext("2d"); g.scale(d, d);
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const H = S.history || [], max = Math.max(1024, ...H.flat());
+  g.strokeStyle = css("--line"); g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = Math.round(i * (h - 1) / 4) + .5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  for (const [idx, color] of [[1, css("--down")], [0, css("--up")]]) {
+    if (!H.length) break;
+    const x = i => w - (H.length - 1 - i) * (w / 119), y = v => h - 1 - (v / max) * (h - 6);
+    g.beginPath();
+    H.forEach((s, i) => i ? g.lineTo(x(i), y(s[idx])) : g.moveTo(x(i), y(s[idx])));
+    g.strokeStyle = color; g.lineWidth = 1.8; g.stroke();
+    g.lineTo(w, h); g.lineTo(x(0), h); g.closePath();
+    g.globalAlpha = .12; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
+  }
+  $("#peak").textContent = "Scale " + rate(max) + " · last 2 minutes";
+}
+
+function drawStats() {
+  const card = (l, v) => `<div class="card"><span class="muted">${l}</span><b>${v}</b></div>`;
+  const table = (title, list) => `<div><table class="grid"><colgroup><col style="width:40%"><col><col><col></colgroup><thead><tr><th>${title}</th><th class="num">Conns</th><th class="num">Sent</th><th class="num">Received</th></tr></thead><tbody>${list.slice(0, 50).map(t => `<tr><td title="${esc(t.name)}">${esc(t.name)}</td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table></div>`;
+  html($("#stats"), `<div class="cards">${card("Active", S.active)}${card("Total connections", S.opened)}${card("Failed", S.failed)}${card("Blocked", S.blocked)}${card("Sent", size(S.sent))}${card("Received", size(S.recv))}${card("Running for", dur(S.uptime))}</div>
+    <div class="cols">${table("Application", S.byApp)}${table("Rule", S.byRule)}${table("Proxy", S.byProxy)}</div>`);
+}
+
+let tab = "log";
+function showTab(n) {
+  tab = n;
+  $$("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === n));
+  $$(".pane").forEach(p => p.classList.toggle("on", p.id === n));
+  draw();
+}
+$$("#tabs button").forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+
+function applySettings() {
+  const s = S.settings;
+  document.documentElement.dataset.theme = s.theme;
+  $("#toolbar").style.display = s.toolbar ? "" : "none";
+  $("#status").style.display = s.statusBar ? "" : "none";
+}
+
+function draw() {
+  if (!S.byApp) return;
+  applySettings();
+  drawConns();
+  if (tab === "traffic") drawGraph();
+  if (tab === "stats") drawStats();
+  const [up, down] = S.history.at(-1) || [0, 0];
+  text($("#dnow"), rate(down)); text($("#unow"), rate(up));
+  html($("#status"), `<span>${S.running ? "Proxifying" : "Stopped"}</span><span>Profile: ${esc(S.current)}</span><span>${S.active} active connections</span><span class="spacer"></span><span>↓ ${rate(down)}</span><span>↑ ${rate(up)}</span><span>Total ↓ ${size(S.recv)} ↑ ${size(S.sent)}</span>`);
+  const on = $("#t_on");
+  on.classList.toggle("on", S.running);
+  if (!on.disabled) text(on.lastElementChild, S.running ? "Proxifying" : "Start");
+  on.title = S.running ? "Click to stop" : "Click to start";
+  const sel = $("#t_pf");
+  if (document.activeElement !== sel) { html(sel, S.profiles.map(n => `<option>${esc(n)}</option>`).join("")); sel.value = S.current; }
+}
+
+async function refresh() {
+  const s = await rpc("state", { after: lastSeq });
+  addLog(s.log.filter(e => e.seq > lastSeq));
+  S = s;
+  if (s.rev !== rev) { rev = s.rev; await loadProfile(true); }
+  if (!s.hidden) draw();
+  if (s.notice) s.notice.forEach(n => toast(n, "error"));
+  if (s.locked && !unlockShown) { unlockShown = true; switchProfile(s.locked); }
+}
+
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if ($("#popup").childElementCount) return closeMenus();
+    $("#overlay").lastElementChild?.close();
+  }
+  if (!e.ctrlKey || $("#overlay").childElementCount) return;
+  const k = { n: newProfile, s: saveAs, m: manageProfiles, o: () => importProfile() }[e.key.toLowerCase()];
+  if (k) { e.preventDefault(); closeMenus(); k(); }
+});
+document.addEventListener("contextmenu", e => { if (!e.target.closest("input,textarea,#log")) e.preventDefault(); });
+
+$("#split").onmousedown = e => {
+  const b = $("#bottom"), y = e.clientY, h = b.offsetHeight;
+  const move = ev => { b.style.height = Math.max(90, Math.min(h + y - ev.clientY, innerHeight - 260)) + "px"; draw(); };
+  const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
+  addEventListener("mousemove", move); addEventListener("mouseup", up);
+};
+
+/* Stop a dropped file from navigating away from the app. */
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => e.preventDefault());
+
+drawToolbar();
+(async function poll() {
+  try { await refresh(); } catch (e) { console.error(e); }
+  setTimeout(poll, S.hidden ? 3000 : 1000);
+})();
