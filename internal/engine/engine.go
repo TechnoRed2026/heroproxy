@@ -257,7 +257,9 @@ func (e *Engine) Decide(pr Process, ip netip.Addr, port int) (Verdict, *Conn) {
 	if !faked {
 		host = e.names[ip]
 	}
-	if pr.Self {
+	// Our own lookups can be answered with a placeholder address too. Such a
+	// connection must be relayed, or it goes to an address that does not exist.
+	if pr.Self && !faked {
 		return Pass, nil
 	}
 	// Without a known owner the connection could be our own, and relaying it
@@ -272,6 +274,9 @@ func (e *Engine) Decide(pr Process, ip netip.Addr, port int) (Verdict, *Conn) {
 		return Pass, nil
 	}
 	r := *rules.Match(p, rules.Target{AppPath: pr.Path, IP: ip, Host: host, Port: port})
+	if pr.Self {
+		r = profile.Rule{Name: "HeroProxy", Action: "Direct"}
+	}
 	if p.Options.ConnLoopDetect && (r.Action == "Proxy" || r.Action == "Chain") && (pr.IsProxy || isProxyEndpoint(p, ip, host, port)) {
 		r = profile.Rule{Name: r.Name + " (loop avoided)", Action: "Direct"}
 	}

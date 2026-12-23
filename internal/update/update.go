@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,9 +23,33 @@ import (
 // Repo is where updates come from.
 var Repo = "TechnoRed2026/heroproxy"
 
-var client = &http.Client{Timeout: 3 * time.Minute}
+// Dialer opens a connection to "host:port".
+type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 
-func get(url string, limit int64) ([]byte, error) {
+// Routes lists the ways to reach GitHub, best first. The app sets it so that
+// updates can go through the configured proxy.
+var Routes = func() []Dialer { return []Dialer{(&net.Dialer{}).DialContext} }
+
+// get tries each route until one delivers the whole answer.
+func get(url string, limit int64, timeout time.Duration) ([]byte, error) {
+	err := errors.New("no route to GitHub")
+	for _, dial := range Routes() {
+		t := &http.Transport{DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: true}
+		var b []byte
+		if b, err = fetch(&http.Client{Transport: t, Timeout: timeout}, url, limit); err == nil {
+			return b, nil
+		}
+	}
+	// Last resort: the proxy named in the environment, if any.
+	if req, e := http.NewRequest("GET", url, nil); e == nil {
+		if env, e := http.ProxyFromEnvironment(req); e == nil && env != nil {
+			return fetch(&http.Client{Timeout: timeout}, url, limit)
+		}
+	}
+	return nil, err
+}
+
+func fetch(client *http.Client, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -43,7 +68,7 @@ func get(url string, limit int64) ([]byte, error) {
 
 // Latest returns the newest commit and the first line of its message.
 func Latest() (sha, note string, err error) {
-	b, err := get("https://api.github.com/repos/"+Repo+"/commits/main", 4<<20)
+	b, err := get("https://api.github.com/repos/"+Repo+"/commits/main", 4<<20, 15*time.Second)
 	if err != nil {
 		return "", "", err
 	}
@@ -132,7 +157,7 @@ func Windows(sha string, progress func(string), prepare func(*exec.Cmd)) error {
 	defer os.RemoveAll(work)
 
 	progress("Downloading…")
-	data, err := get("https://github.com/"+Repo+"/archive/"+sha+".zip", 64<<20)
+	data, err := get("https://github.com/"+Repo+"/archive/"+sha+".zip", 64<<20, 3*time.Minute)
 	if err != nil {
 		return err
 	}
@@ -201,7 +226,7 @@ func Linux(sha string, progress func(string)) error {
 		return errors.New("bad version")
 	}
 	progress("Downloading…")
-	script, err := get("https://raw.githubusercontent.com/"+Repo+"/"+sha+"/install.sh", 1<<20)
+	script, err := get("https://raw.githubusercontent.com/"+Repo+"/"+sha+"/install.sh", 1<<20, time.Minute)
 	if err != nil {
 		return err
 	}

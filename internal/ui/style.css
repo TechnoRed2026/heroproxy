@@ -156,3 +156,5 @@ textarea{resize:vertical;width:100%;min-height:56px}
 .chip:not([hidden]){animation:fade .25s ease-out}
 .empty>div{animation:fade-up .35s ease-out}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.dbody .busy{display:flex;align-items:center;gap:10px}
+.dbody .err{color:var(--err);overflow-wrap:anywhere;user-select:text}

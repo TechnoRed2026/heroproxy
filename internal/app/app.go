@@ -99,6 +99,7 @@ func New(dir string, p Platform) (*App, error) {
 	}
 	a.icons = map[string]string{}
 	a.upd.Current = currentCommit()
+	update.Routes = a.routes
 	a.Eng = engine.New(profile.New())
 	a.Eng.SetVerbose(a.set.Verbose)
 	if a.set.LogFile {

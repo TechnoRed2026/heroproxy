@@ -126,7 +126,7 @@ const menus = {
     item("Start Proxifying on Launch", () => setting({ startEngine: !S.settings.startEngine }), { check: S.settings.startEngine }),
   ],
   Help: () => [
-    item("Check for Updates", () => call("checkUpdate").then(async m => { toast(m); await refresh(); })),
+    item("Check for Updates", checkUpdates),
     item("About HeroProxy", about),
   ],
 };
@@ -198,6 +198,24 @@ for (const name of Object.keys(menus)) {
   $("#menubar").append(b);
 }
 document.addEventListener("mousedown", e => { if (!e.target.closest("#popup,#menubar")) closeMenus(); });
+
+/* Asked for by hand, so always answer in a dialog that cannot be missed. */
+let checking = false;
+async function checkUpdates() {
+  if (checking) return;
+  checking = true;
+  const wait = dialog("Updates", `<div class="busy"><span class="spin"></span>Checking GitHub…</div>`, [["Close"]]);
+  let problem = "";
+  try { await rpc("checkUpdate"); } catch (e) { problem = e.message; }
+  checking = false;
+  await refresh();
+  if (!wait.isConnected || wait.classList.contains("closing")) return; // closed while waiting
+  wait.close();
+  const u = S.update || {}, build = esc((u.current || "").slice(0, 7) || "unknown");
+  if (problem) dialog("Updates", `<div class="err">${esc(problem)}</div><div class="muted">Check that your proxy is running, then try again.</div>`, [["Try again", () => { setTimeout(checkUpdates); }], ["Close", null, "primary"]]);
+  else if (u.available) dialog("Update available", `<div>${esc(u.note)}</div><div class="muted">Installed build: ${build}</div>`, [["Later"], ["Update now", () => { call("applyUpdate").then(refresh); }, "primary"]]);
+  else dialog("Updates", `<div>You have the latest version.</div><div class="muted">Build ${build}</div>`, [["OK", null, "primary"]]);
+}
 
 /* ---------- program icons ---------- */
 const appIcons = new Map(), appPaths = new Map(); // path → data URL, name → path
