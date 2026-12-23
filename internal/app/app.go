@@ -69,6 +69,7 @@ type Settings struct {
 	Toolbar     bool   `json:"toolbar"`
 	StatusBar   bool   `json:"statusBar"`
 	Filters     string `json:"filters"` // the connection list filters, kept by the interface
+	Look        string `json:"look"`    // appearance choices, kept by the interface
 }
 
 type App struct {

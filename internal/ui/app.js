@@ -54,6 +54,7 @@ const I = {
   user: icon('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),
   view: icon('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>'),
   help: icon('<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>'),
+  look: icon('<path d="M12 3a9 9 0 0 0 0 18c1.5 0 2-1 1.5-2.2-.4-1.1.2-2.3 1.5-2.3h2.5A3.5 3.5 0 0 0 21 13c0-5.5-4-10-9-10z"/><circle cx="7.5" cy="11" r="1"/><circle cx="11" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/>'),
   check: icon('<path d="m5 12 4 4 10-10"/>'),
   dot: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>',
 };
@@ -121,7 +122,8 @@ const menus = {
     item("Traffic Graph", () => showTab("traffic")),
     item("Statistics", () => showTab("stats")),
     SEP,
-    item("Theme", null, { sub: () => [["auto", "Follow Windows"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => item(l, () => setting({ theme: v }), { radio: S.settings.theme === v })) }),
+    item("Theme", null, { sub: () => THEMES.map(([v, l]) => item(l, () => setting({ theme: v }), { radio: S.settings.theme === v })) }),
+    item("Appearance…", appearanceDialog),
     item("Close Button Hides to Tray", () => setting({ closeToTray: !S.settings.closeToTray }), { check: S.settings.closeToTray }),
     item("Start Proxifying on Launch", () => setting({ startEngine: !S.settings.startEngine }), { check: S.settings.startEngine }),
   ],
@@ -192,6 +194,7 @@ const menuIcons = { File: I.file, Profile: I.user, Log: I.log, View: I.view, Hel
 for (const name of Object.keys(menus)) {
   const b = document.createElement("button");
   b.dataset.menu = name;
+  b.title = name;
   b.innerHTML = `${menuIcons[name]}<span>${name}</span><span class="chev">›</span>`;
   b.onclick = () => b.classList.contains("open") ? closeMenus() : openMenu(b);
   b.onmouseenter = () => { if ($("#menubar .open") && !b.classList.contains("open")) openMenu(b); };
@@ -215,6 +218,93 @@ async function checkUpdates() {
   if (problem) dialog("Updates", `<div class="err">${esc(problem)}</div><div class="muted">Check that your proxy is running, then try again.</div>`, [["Try again", () => { setTimeout(checkUpdates); }], ["Close", null, "primary"]]);
   else if (u.available) dialog("Update available", `<div>${esc(u.note)}</div><div class="muted">Installed build: ${build}</div>`, [["Later"], ["Update now", () => { call("applyUpdate").then(refresh); }, "primary"]]);
   else dialog("Updates", `<div>You have the latest version.</div><div class="muted">Build ${build}</div>`, [["OK", null, "primary"]]);
+}
+
+/* ---------- appearance ---------- */
+const THEMES = [["auto", "System"], ["light", "Light"], ["dark", "Dark"], ["midnight", "Midnight"], ["nord", "Nord"], ["dracula", "Dracula"], ["forest", "Forest"], ["sand", "Sand"]];
+const ACCENTS = ["#4a5cf0", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#059669", "#0891b2"];
+const COLUMNS = [["target", "Target"], ["route", "Route"], ["status", "Status"], ["sent", "Sent"], ["recv", "Received"]];
+const WIDTHS = [21, 26, 22, 11, 10, 10]; // shares of the six connection columns
+const LOOK = { accent: "", font: 13, rows: 36, compact: false, motion: true, hide: [] };
+let look = { ...LOOK }, lookApplied = null, columns = "";
+const narrow = matchMedia("(max-width: 980px)");
+
+// Black or white, whichever reads better on the colour.
+function onColor(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  return .2126 * r + .7152 * g + .0722 * b > .3 ? "#10131a" : "#ffffff";
+}
+function applyLook() {
+  const raw = S.settings.look || "";
+  if (raw !== lookApplied) {
+    lookApplied = raw;
+    look = { ...LOOK };
+    try { Object.assign(look, JSON.parse(raw || "{}")); } catch {}
+    const root = document.documentElement, st = root.style;
+    if (/^#[0-9a-f]{6}$/i.test(look.accent)) {
+      st.setProperty("--accent", look.accent);
+      st.setProperty("--accent-soft", `color-mix(in srgb, ${look.accent} 17%, var(--bg))`);
+      st.setProperty("--on-accent", onColor(look.accent));
+    } else for (const v of ["--accent", "--accent-soft", "--on-accent"]) st.removeProperty(v);
+    st.setProperty("--row", look.rows + "px");
+    document.body.style.fontSize = look.font + "px";
+    root.classList.toggle("compact", !!look.compact);
+    root.classList.toggle("still", !look.motion);
+    ROW = look.rows;
+    columns = "";
+  }
+  layoutColumns();
+}
+/* Hidden columns are removed from the layout and the rest share the width. */
+function layoutColumns() {
+  const off = new Set(look.hide);
+  if (narrow.matches) off.add("sent").add("recv");
+  const on = [true, ...COLUMNS.map(([k]) => !off.has(k))];
+  const key = on.join();
+  if (key === columns) return;
+  columns = key;
+  const total = WIDTHS.reduce((n, w, i) => n + (on[i] ? w : 0), 0);
+  $("#ctable colgroup").innerHTML = WIDTHS.map((w, i) => on[i] ? `<col style="width:${w / total * 100}%">` : "").join("");
+  const count = on.filter(Boolean).length;
+  for (const tr of [...$$("#chead tr"), ...pool.map(r => r.tr)]) [...tr.children].forEach((cell, i) => cell.classList.toggle("off", !on[i]));
+  for (const tr of [padTop, padBottom]) if (tr) tr.firstChild.colSpan = count;
+  shownColumns = on;
+}
+let shownColumns = null;
+narrow.addEventListener("change", layoutColumns);
+async function setLook(patch) {
+  await setting({ look: JSON.stringify({ ...look, ...patch }) });
+  drawConns();
+  if (tab === "traffic") drawTraffic();
+}
+function appearanceDialog() {
+  const d = dialog("Appearance", `<div id="look"></div>`, [["Reset to default", async () => { await setting({ theme: "auto" }); await setLook(LOOK); draw(); return false; }], ["Done", null, "primary"]]);
+  const draw = () => {
+    const box = $("#look", d);
+    const seg = (key, options) => `<div class="seg">${options.map(([v, l]) => `<button data-set="${key}" data-value="${v}" class="${String(look[key]) === String(v) ? "on" : ""}">${l}</button>`).join("")}</div>`;
+    box.innerHTML = `
+      <div class="opt"><b>Theme</b><div class="themes">${THEMES.map(([v, l]) => `<button data-theme-name="${v}" class="${S.settings.theme === v ? "on" : ""}"><span class="mini" data-look="${v}"><i></i><i></i></span>${l}</button>`).join("")}</div></div>
+      <div class="opt"><b>Accent color</b><div class="swatches"><button class="btn ${look.accent ? "" : "primary"}" data-accent="" style="width:auto;height:28px;border-radius:14px">Theme's own</button>${ACCENTS.map(a => `<button data-accent="${a}" class="${look.accent === a ? "on" : ""}" style="background:${a}" aria-label="${a}"></button>`).join("")}<input type="color" value="${look.accent || ACCENTS[0]}" title="Pick any color"></div></div>
+      <div class="opt"><b>Text size</b>${seg("font", [[12, "Small"], [13, "Normal"], [14, "Large"], [15, "Larger"]])}</div>
+      <div class="opt"><b>Row height</b>${seg("rows", [[28, "Compact"], [36, "Normal"], [44, "Roomy"]])}</div>
+      <div class="opt"><b>Connection columns</b><div class="checks">${COLUMNS.map(([k, l]) => `<label class="check"><input type="checkbox" data-column="${k}" ${look.hide.includes(k) ? "" : "checked"}>${l}</label>`).join("")}</div></div>
+      <div class="opt checks"><label class="check"><input type="checkbox" data-flag="compact" ${look.compact ? "checked" : ""}>Icons-only sidebar</label><label class="check"><input type="checkbox" data-flag="motion" ${look.motion ? "checked" : ""}>Animations</label></div>`;
+  };
+  const then = p => p.then(draw);
+  $("#look", d).onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const x = b.dataset;
+    if (x.themeName) then(setting({ theme: x.themeName }));
+    else if (x.accent !== undefined) then(setLook({ accent: x.accent }));
+    else if (x.set) then(setLook({ [x.set]: Number(x.value) }));
+  };
+  $("#look", d).onchange = e => {
+    const x = e.target.dataset;
+    if (e.target.type === "color") then(setLook({ accent: e.target.value }));
+    else if (x.column) then(setLook({ hide: e.target.checked ? look.hide.filter(k => k !== x.column) : [...look.hide, x.column] }));
+    else if (x.flag) then(setLook({ [x.flag]: e.target.checked }));
+  };
+  draw();
 }
 
 /* ---------- program icons ---------- */
@@ -546,6 +636,7 @@ const VIEWS = [["conns", "Connections", I.list], ["traffic", "Traffic", I.chart]
 function navButton(parent, label, svg, run) {
   const b = document.createElement("button");
   b.innerHTML = `${svg}<span>${label}</span>`;
+  b.title = label;
   b.onclick = run;
   $(parent).append(b);
   return b;
@@ -556,6 +647,7 @@ function drawSidebar() {
   navButton("#config", "Rules", I.rules, rulesDialog);
   navButton("#config", "Name resolution", I.dns, dnsDialog);
   navButton("#config", "Import profile", I.import, () => importProfile());
+  navButton("#config", "Appearance", I.look, appearanceDialog);
   $("#t_pf").onchange = e => switchProfile(e.target.value);
   $("#t_on").onclick = async () => {
     const b = $("#t_on");
@@ -580,7 +672,8 @@ function drawUpdate() {
 /* ---------- main views ---------- */
 /* The connection table is virtual: only the rows on screen exist in the page,
    and a cell is written only when its text changes. */
-const ROW = 36, pool = [];
+let ROW = 36;
+const pool = [];
 let view = [], padTop, padBottom, overTable = false, frame = 0;
 
 function makeRow() {
@@ -594,7 +687,8 @@ function set(r, key, value, apply) {
 }
 /* New connections slide in once. Rows are reused while scrolling, so this goes
    by connection id and not by element. */
-const fresh = new Set(), calm = matchMedia("(prefers-reduced-motion: reduce)");
+const fresh = new Set(), reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const calm = { get matches() { return reduced.matches || !look.motion; } };
 let newest = -1;
 function noteNew(conns) {
   const added = conns.filter(c => c.id > newest);
@@ -629,12 +723,16 @@ function renderRows() {
   const body = $("#ctable tbody"), sc = $("#cscroll");
   if (!padTop) {
     padTop = document.createElement("tr"); padBottom = document.createElement("tr");
-    for (const p of [padTop, padBottom]) { p.className = "pad"; p.innerHTML = '<td colspan="6"></td>'; }
+    for (const p of [padTop, padBottom]) { p.className = "pad"; p.innerHTML = `<td colspan="${shownColumns ? shownColumns.filter(Boolean).length : 6}"></td>`; }
     body.append(padTop, padBottom);
   }
   const first = Math.max(0, Math.min(Math.floor(sc.scrollTop / ROW) - 4, view.length - 1));
   const count = Math.max(0, Math.min(view.length - first, Math.ceil(sc.clientHeight / ROW) + 8));
-  while (pool.length < count) pool.push(makeRow());
+  while (pool.length < count) {
+    const r = makeRow();
+    if (shownColumns) [...r.tr.children].forEach((cell, i) => cell.classList.toggle("off", !shownColumns[i]));
+    pool.push(r);
+  }
   padTop.firstChild.style.height = first * ROW + "px";
   padBottom.firstChild.style.height = (view.length - first - count) * ROW + "px";
   pool.forEach((r, i) => {
@@ -925,6 +1023,7 @@ function showTab(n) {
 function applySettings() {
   const s = S.settings;
   document.documentElement.dataset.theme = s.theme;
+  applyLook();
   $("#status").style.display = s.statusBar ? "" : "none";
 }
 
