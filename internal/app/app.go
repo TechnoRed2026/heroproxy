@@ -68,6 +68,7 @@ type Settings struct {
 	LogFile     bool   `json:"logFile"`
 	Toolbar     bool   `json:"toolbar"`
 	StatusBar   bool   `json:"statusBar"`
+	Filters     string `json:"filters"` // the connection list filters, kept by the interface
 }
 
 type App struct {

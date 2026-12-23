@@ -27,16 +27,22 @@
   </header>
   <main id="main">
     <section class="pane on" id="conns">
+      <div id="filters"></div>
       <div class="scroll" id="cscroll">
         <table class="grid" id="ctable">
           <colgroup><col style="width:21%"><col style="width:26%"><col style="width:22%"><col style="width:11%"><col style="width:10%"><col style="width:10%"></colgroup>
-          <thead><tr><th>Application</th><th>Target</th><th>Route</th><th>Status</th><th class="num">Sent</th><th class="num">Received</th></tr></thead>
+          <thead id="chead"><tr><th data-sort="app">Application</th><th data-sort="target">Target</th><th data-sort="rule">Route</th><th data-sort="secs">Status</th><th class="num" data-sort="sent">Sent</th><th class="num" data-sort="recv">Received</th></tr></thead>
           <tbody></tbody>
         </table>
         <div id="empty" class="empty"></div>
       </div>
     </section>
-    <section class="pane" id="traffic"><div class="legend"><span><i class="down"></i>Download <b id="dnow"></b></span><span><i class="up"></i>Upload <b id="unow"></b></span><span class="muted" id="peak"></span></div><canvas id="graph"></canvas></section>
+    <section class="pane" id="traffic">
+      <div class="cards" id="ttiles"></div>
+      <div class="legend"><span><i class="down"></i>Download</span><span><i class="up"></i>Upload</span><span class="muted">Last 2 minutes</span></div>
+      <div id="plot"><canvas id="graph"></canvas><div id="tip" hidden></div></div>
+      <div id="talkers"></div>
+    </section>
     <section class="pane scroll" id="stats"></section>
     <section class="pane scroll" id="log"></section>
   </main>

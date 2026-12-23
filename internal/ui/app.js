@@ -644,9 +644,59 @@ function renderRows() {
     if (fresh.delete(view[first + i].id)) arrive(r.tr);
   });
 }
+/* ---------- filtering and sorting the connection list ---------- */
+let F = { state: "all", direct: true, proxied: true, blocked: true, apps: [], rules: [], sort: "", dir: 1 }, filtersLoaded = false;
+const kind = c => c.status === "blocked" ? "blocked" : c.via === "Direct" ? "direct" : "proxied";
+const live = c => c.status === "open" || c.status === "connecting";
+const shown = c => F[kind(c)] && !F.apps.includes(c.app) && !F.rules.includes(c.rule) &&
+  (F.state === "all" || (F.state === "active" ? live(c) : c.status === "error"));
+function loadFilters() {
+  if (filtersLoaded || S.settings.filters === undefined) return;
+  filtersLoaded = true;
+  try { Object.assign(F, JSON.parse(S.settings.filters || "{}")); } catch {}
+}
+function setFilters(patch) {
+  Object.assign(F, patch);
+  $("#cscroll").scrollTop = 0;
+  drawConns();
+  setting({ filters: JSON.stringify(F) }).catch(() => {});
+}
+function drawFilters(total, visible) {
+  const n = { direct: 0, proxied: 0, blocked: 0 };
+  for (const c of S.conns) n[kind(c)]++;
+  const seg = [["all", "All"], ["active", "Active"], ["error", "Failed"]].map(([v, l]) => `<button data-state="${v}" class="${F.state === v ? "on" : ""}">${l}</button>`).join("");
+  const kinds = [["proxied", "Proxied"], ["direct", "Direct"], ["blocked", "Blocked"]].map(([k, l]) =>
+    `<button class="toggle ${F[k] ? "on" : ""}" data-kind="${k}" aria-pressed="${F[k]}" title="${F[k] ? "Hide" : "Show"} ${l.toLowerCase()} connections">${F[k] ? I.check : ""}${l}<em>${n[k]}</em></button>`).join("");
+  const hidden = [...F.apps.map(a => ["apps", a]), ...F.rules.map(r => ["rules", r])].map(([list, v]) =>
+    `<button class="hid" data-list="${list}" data-value="${esc(v)}" title="Show again">${list === "rules" ? "Rule: " : ""}${esc(v)} ✕</button>`).join("");
+  const filtering = hidden || F.state !== "all" || !F.direct || !F.proxied || !F.blocked;
+  html($("#filters"), `<div class="seg">${seg}</div>${kinds}${hidden}<span class="spacer"></span>${filtering || visible !== total ? `<span class="muted">${visible} of ${total}</span><button class="link" data-reset>Reset</button>` : ""}`);
+}
+$("#filters").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const d = b.dataset;
+  if (d.state) setFilters({ state: d.state });
+  else if (d.kind) setFilters({ [d.kind]: !F[d.kind] });
+  else if (d.list) setFilters({ [d.list]: F[d.list].filter(v => v !== d.value) });
+  else { $("#filter").value = ""; setFilters({ state: "all", direct: true, proxied: true, blocked: true, apps: [], rules: [] }); }
+};
+$("#chead").onclick = e => {
+  const key = e.target.closest("th")?.dataset.sort; if (!key) return;
+  // ascending, descending, then back to the order of arrival
+  setFilters(F.sort !== key ? { sort: key, dir: 1 } : F.dir === 1 ? { dir: -1 } : { sort: "", dir: 1 });
+};
+function drawSort() {
+  $$("#chead th").forEach(th => th.dataset.dir = th.dataset.sort === F.sort ? (F.dir > 0 ? "up" : "down") : "");
+}
+const compare = (a, b) => {
+  const x = a[F.sort], y = b[F.sort];
+  return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * F.dir || a.id - b.id;
+};
+
 function drawConns() {
   const sc = $("#cscroll");
-  const atEnd = !overTable && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  loadFilters();
+  const atEnd = !F.sort && !overTable && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
   const q = $("#filter").value.toLowerCase();
   let conns = S.conns;
   noteNew(conns);
@@ -656,12 +706,16 @@ function drawConns() {
     const kept = view.filter(c => !live.has(c.id)).map(c => ({ ...c, status: c.status === "open" ? "closed" : c.status }));
     if (kept.length) conns = [...conns, ...kept].sort((a, b) => a.id - b.id);
   }
-  view = q ? conns.filter(c => (c.app + " " + c.target + " " + c.rule + " " + c.via).toLowerCase().includes(q)) : conns;
+  const total = conns.length;
+  view = conns.filter(c => shown(c) && (!q || (c.app + " " + c.target + " " + c.rule + " " + c.via).toLowerCase().includes(q)));
+  if (F.sort) view.sort(compare);
+  drawFilters(total, view.length);
+  drawSort();
   renderRows();
   if (atEnd) { sc.scrollTop = view.length * ROW; renderRows(); }
   const e = $("#empty");
   e.style.display = view.length ? "none" : "flex";
-  if (!view.length) html(e, q && S.conns.length ? "<div>No connections match the filter</div>" : S.running ? "<div>Waiting for connections…</div>" : "<div><b>Proxifying is off</b></div><div>Press Start at the top right.</div>");
+  if (!view.length) html(e, S.conns.length ? "<div>Every connection is hidden by the filters</div>" : S.running ? "<div>Waiting for connections…</div>" : "<div><b>Proxifying is off</b></div><div>Press Start at the top right.</div>");
   const cc = $("#ccount");
   cc.hidden = tab !== "conns" || !S.active;
   text(cc, S.active + " active");
@@ -681,6 +735,10 @@ $("#ctable tbody").oncontextmenu = e => {
   selected = +tr.dataset.id;
   const c = view.find(x => x.id === selected); if (!c) return;
   renderRows(); closeMenus();
+  const hide = [SEP,
+    item(`Hide ${c.app}`, () => setFilters({ apps: [...new Set([...F.apps, c.app])] })),
+    item(`Hide rule “${c.rule}”`, () => setFilters({ rules: [...new Set([...F.rules, c.rule])] })),
+    item("Hide Direct Connections", () => setFilters({ direct: false }))];
   const host = c.target.replace(/:\d+$/, "").replace(/[\[\]]/g, "");
   const make = async (name, apps, targets) => {
     await loadProfile();
@@ -694,6 +752,7 @@ $("#ctable tbody").oncontextmenu = e => {
     item("New rule for " + host + "…", () => make(host, "", host)),
     SEP,
     item("Copy Target", () => navigator.clipboard.writeText(c.target).catch(() => toast("Could not copy", "error"))),
+    ...hide,
   ], e.clientX, e.clientY);
 };
 $("#filter").oninput = drawConns;
@@ -708,41 +767,149 @@ function addLog(entries) {
   if (atEnd) l.scrollTop = l.scrollHeight;
 }
 
+/* ---------- traffic ---------- */
+const card = (label, value, note = "") => `<div class="card"><span class="muted">${label}</span><b>${value}</b><small class="muted">${note}</small></div>`;
+let sampleAt = 0, sampleSeen = -1, pointer = null, animating = false;
+
+// The next round number above v, in the units the labels use.
+function niceMax(v) {
+  let unit = 1024;
+  while (v > unit * 500) unit *= 1024;
+  return unit * ([1, 2, 5, 10, 20, 50, 100, 200, 500].find(m => unit * m >= v) || 1024);
+}
+
+function drawTraffic() {
+  const H = S.history || [], down = H.map(s => s[1]), up = H.map(s => s[0]);
+  const peak = a => Math.max(0, ...a), mean = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0;
+  const last = H[H.length - 1] || [0, 0];
+  html($("#ttiles"), card("Download", rate(last[1]), "peak " + rate(peak(down))) + card("Upload", rate(last[0]), "peak " + rate(peak(up))) +
+    card("Average download", rate(mean(down)), "over 2 minutes") + card("Total", size(S.sent + S.recv), `↓ ${size(S.recv)} · ↑ ${size(S.sent)}`));
+
+  const apps = new Map();
+  for (const c of S.conns) {
+    if (!c.rrate && !c.srate) continue;
+    const a = apps.get(c.app) || { name: c.app, down: 0, up: 0 };
+    a.down += c.rrate; a.up += c.srate; apps.set(c.app, a);
+  }
+  const top = [...apps.values()].sort((a, b) => b.down + b.up - a.down - a.up).slice(0, 5);
+  const most = top.length ? top[0].down + top[0].up : 1;
+  html($("#talkers"), `<h3>Using the network now</h3>` + (top.length ? top.map(a =>
+    `<div class="talker">${appCell(a.name)}<div class="bar"><i style="width:${Math.max(1, (a.down + a.up) / most * 100)}%"></i></div><span class="num">↓ ${rate(a.down)}</span><span class="num muted">↑ ${rate(a.up)}</span></div>`).join("")
+    : `<div class="muted">Nothing is being transferred. Direct connections are not measured.</div>`));
+
+  if (S.uptime !== sampleSeen) { sampleSeen = S.uptime; sampleAt = performance.now(); }
+  drawGraph();
+  animate();
+}
+
+/* Scroll the graph between samples instead of jumping once a second. */
+function animate() {
+  if (animating || calm.matches) return;
+  animating = true;
+  const step = () => {
+    if (tab !== "traffic" || document.hidden || performance.now() - sampleAt > 1100) { animating = false; return; }
+    drawGraph();
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function drawGraph() {
   const c = $("#graph"), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio || 1;
   if (!w || !h) return;
-  c.width = w * d; c.height = h * d;
-  const g = c.getContext("2d"); g.scale(d, d);
-  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const H = S.history || [], max = Math.max(1024, ...H.flat());
-  g.strokeStyle = css("--line"); g.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) { const y = Math.round(i * (h - 1) / 4) + .5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+  const g = c.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+  const style = getComputedStyle(document.documentElement), css = n => style.getPropertyValue(n).trim();
+  const H = S.history || [], max = niceMax(Math.max(1024, ...H.flat()));
+  const left = 66, right = w - 6, top = 8, bottom = h - 20, step = (right - left) / 118;
+  g.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+  g.fillStyle = css("--muted"); g.strokeStyle = css("--line"); g.lineWidth = 1;
+  g.textAlign = "right"; g.textBaseline = "middle";
+  for (let i = 0; i <= 4; i++) {
+    const y = Math.round(bottom - (bottom - top) * i / 4) + .5;
+    g.beginPath(); g.moveTo(left, y); g.lineTo(right, y); g.stroke();
+    g.fillText(i ? rate(max * i / 4) : "0", left - 8, y);
+  }
+  g.textBaseline = "alphabetic";
+  for (const [at, label, align] of [[left, "2 min ago", "left"], [(left + right) / 2, "1 min ago", "center"], [right, "now", "right"]]) { g.textAlign = align; g.fillText(label, at, h - 4); }
+  if (!H.length) return;
+
+  const t = calm.matches ? 1 : Math.min(1, (performance.now() - sampleAt) / 1000);
+  const x = i => right - (H.length - 1 - i) * step + step * (1 - t), y = v => bottom - (v / max) * (bottom - top);
+  g.save(); g.beginPath(); g.rect(left, 0, right - left, bottom + 1); g.clip();
   for (const [idx, color] of [[1, css("--down")], [0, css("--up")]]) {
-    if (!H.length) break;
-    const x = i => w - (H.length - 1 - i) * (w / 119), y = v => h - 1 - (v / max) * (h - 6);
     g.beginPath();
     H.forEach((s, i) => { // control points at the midpoint keep the curve from overshooting
       if (!i) return g.moveTo(x(0), y(s[idx]));
       const m = (x(i - 1) + x(i)) / 2;
       g.bezierCurveTo(m, y(H[i - 1][idx]), m, y(s[idx]), x(i), y(s[idx]));
     });
-    g.strokeStyle = color; g.lineWidth = 1.8; g.stroke();
-    g.lineTo(w, h); g.lineTo(x(0), h); g.closePath();
-    g.globalAlpha = .12; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = color; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+    g.lineTo(x(H.length - 1), bottom); g.lineTo(x(0), bottom); g.closePath();
+    const fill = g.createLinearGradient(0, top, 0, bottom);
+    fill.addColorStop(0, color + "40"); fill.addColorStop(1, color + "00");
+    g.fillStyle = fill; g.fill();
   }
-  $("#peak").textContent = "Scale " + rate(max) + " · last 2 minutes";
+  const tip = $("#tip");
+  const i = pointer === null || pointer < left || pointer > right ? -1 : Math.round(H.length - 1 - (right + step * (1 - t) - pointer) / step);
+  if (i >= 0 && i < H.length) {
+    g.strokeStyle = css("--muted"); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x(i), top); g.lineTo(x(i), bottom); g.stroke();
+    for (const [idx, color] of [[1, css("--down")], [0, css("--up")]]) {
+      g.beginPath(); g.arc(x(i), y(H[i][idx]), 4, 0, 7); g.fillStyle = color; g.fill();
+      g.lineWidth = 2; g.strokeStyle = css("--bg"); g.stroke();
+    }
+    const ago = H.length - 1 - i;
+    html(tip, `<span class="muted">${ago ? ago + " s ago" : "now"}</span><div><i class="down"></i>Download <b>${rate(H[i][1])}</b></div><div><i class="up"></i>Upload <b>${rate(H[i][0])}</b></div>`);
+    tip.hidden = false;
+    tip.style.left = (x(i) + 190 > w ? x(i) - 180 : x(i) + 12) + "px";
+  } else tip.hidden = true;
+  g.restore();
 }
+$("#graph").onmousemove = e => { pointer = e.offsetX; drawGraph(); };
+$("#graph").onmouseleave = () => { pointer = null; drawGraph(); };
 
+/* ---------- statistics ---------- */
 function appCell(name) {
   const src = iconFor(appPaths.get(name));
   return `<div class="app"><span class="badge small ${src ? "img" : ""}" style="background:${badgeColor(name, src)}">${badgeHTML(name, src)}</span><span>${esc(name)}</span></div>`;
 }
-function drawStats() {
-  const card = (l, v) => `<div class="card"><span class="muted">${l}</span><b>${v}</b></div>`;
-  const table = (title, list) => `<div><table class="grid"><colgroup><col style="width:40%"><col><col><col></colgroup><thead><tr><th>${title}</th><th class="num">Conns</th><th class="num">Sent</th><th class="num">Received</th></tr></thead><tbody>${list.slice(0, 50).map(t => `<tr><td title="${esc(t.name)}">${title === "Application" ? appCell(t.name) : esc(t.name)}</td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table></div>`;
-  html($("#stats"), `<div class="cards">${card("Active", S.active)}${card("Total connections", S.opened)}${card("Failed", S.failed)}${card("Blocked", S.blocked)}${card("Sent", size(S.sent))}${card("Received", size(S.recv))}${card("Running for", dur(S.uptime))}</div>
-    <div class="cols">${table("Application", S.byApp)}${table("Rule", S.byRule)}${table("Proxy", S.byProxy)}</div>`);
+let statsBy = "byApp", statsSort = "traffic";
+const routeColors = new Map(); // a proxy keeps its colour when the order changes
+function routeColor(name) {
+  if (name === "Direct") return "var(--muted)";
+  if (name === "Blocked") return "var(--err)";
+  if (!routeColors.has(name)) routeColors.set(name, ["var(--accent)", "#e0792b", "#0f9d8a", "#b554b0"][routeColors.size % 4]);
+  return routeColors.get(name);
 }
+function drawStats() {
+  const all = S.byProxy.reduce((n, t) => n + t.conns, 0);
+  const share = [...S.byProxy].filter(t => t.conns).sort((a, b) => b.conns - a.conns);
+  const percent = n => all ? Math.round(n / all * 100) : 0;
+  const routes = all ? `<h3>Where connections go</h3>
+    <div class="share">${share.map(t => `<i style="flex:${t.conns};background:${routeColor(t.name)}" title="${esc(t.name)}: ${t.conns} (${percent(t.conns)}%)"></i>`).join("")}</div>
+    <div class="keys">${share.map(t => `<span><i style="background:${routeColor(t.name)}"></i>${esc(t.name)} <b>${percent(t.conns)}%</b> <span class="muted">${t.conns}</span></span>`).join("")}</div>` : "";
+  const weight = t => statsSort === "conns" ? t.conns : t.sent + t.recv;
+  const list = [...S[statsBy]].sort((a, b) => weight(b) - weight(a) || a.name.localeCompare(b.name)).slice(0, 50);
+  const most = Math.max(1, ...list.map(weight));
+  const tabs = [["byApp", "Applications"], ["byRule", "Rules"], ["byProxy", "Proxies"]].map(([v, l]) => `<button data-by="${v}" class="${statsBy === v ? "on" : ""}">${l}</button>`).join("");
+  const head = (key, label) => `<th class="num sortable" data-order="${key}" data-dir="${statsSort === key ? "down" : ""}">${label}</th>`;
+  html($("#stats"), `<div class="cards">${card("Data", size(S.sent + S.recv), `↓ ${size(S.recv)} · ↑ ${size(S.sent)}`)}${card("Connections", S.opened, S.active + " active")}${card("Failed", S.failed, S.opened ? Math.round(S.failed / S.opened * 100) + "% of all" : "")}${card("Blocked", S.blocked, "by rules")}${card("Running for", dur(S.uptime))}</div>
+    ${routes}
+    <div class="seg">${tabs}</div>
+    <table class="grid"><colgroup><col style="width:28%"><col><col style="width:80px"><col style="width:100px"><col style="width:100px"></colgroup>
+    <thead><tr><th>${statsBy === "byApp" ? "Application" : statsBy === "byRule" ? "Rule" : "Proxy"}</th><th>Share of ${statsSort === "conns" ? "connections" : "data"}</th>${head("conns", "Conns")}<th class="num">Sent</th>${head("traffic", "Received")}</tr></thead>
+    <tbody>${list.map(t => `<tr><td title="${esc(t.name)}">${statsBy === "byApp" ? appCell(t.name) : esc(t.name)}</td><td><div class="bar"><i style="width:${weight(t) ? Math.max(1, weight(t) / most * 100) : 0}%"></i></div></td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table>
+    ${list.length ? "" : '<p class="muted">Nothing yet.</p>'}
+    <p class="muted">Data of direct connections is not measured.</p>`);
+}
+$("#stats").onclick = e => {
+  const by = e.target.closest("[data-by]"), order = e.target.closest("[data-order]");
+  if (by) statsBy = by.dataset.by;
+  else if (order) statsSort = order.dataset.order;
+  else return;
+  drawStats();
+};
 
 let tab = "conns";
 function showTab(n) {
@@ -766,10 +933,9 @@ function draw() {
   applySettings();
   drawUpdate();
   drawConns();
-  if (tab === "traffic") drawGraph();
+  if (tab === "traffic") drawTraffic();
   if (tab === "stats") drawStats();
   const [up, down] = S.history.at(-1) || [0, 0];
-  text($("#dnow"), rate(down)); text($("#unow"), rate(up));
   html($("#status"), `<span>${S.running ? "Proxifying" : "Stopped"}</span><span>${S.active} active connections</span><span class="spacer"></span><span>↓ ${rate(down)}</span><span>↑ ${rate(up)}</span><span>Total ↓ ${size(S.recv)} ↑ ${size(S.sent)}</span>`);
   const on = $("#t_on");
   on.classList.toggle("on", S.running);
