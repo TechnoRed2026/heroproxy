@@ -27,11 +27,13 @@ function rpc(method, args = {}) {
   return fetch("/rpc?m=" + method, { method: "POST", headers: { "X-HeroProxy": token }, body: JSON.stringify(args) })
     .then(r => { if (r.status === 403) throw new Error("Open the address HeroProxy printed when it started"); return r.json(); }).then(r => { if (r.error) throw new Error(r.error); return r.data; });
 }
+// leave plays an element's exit animation, then removes it.
+function leave(el, ms) { el.classList.add("closing"); setTimeout(() => el.remove(), ms); }
 function toast(text, type = "") {
   const d = document.createElement("div");
   d.className = type; d.textContent = text;
   $("#toast").append(d);
-  setTimeout(() => d.remove(), type === "error" ? 7000 : 3500);
+  setTimeout(() => leave(d, 200), type === "error" ? 7000 : 3500);
 }
 const call = (m, a) => rpc(m, a).catch(e => { toast(e.message, "error"); throw e; });
 
@@ -215,7 +217,7 @@ function dialog(title, body, buttons, wide) {
   const m = document.createElement("div");
   m.className = "modal";
   m.innerHTML = `<div class="dialog${wide ? " wide" : ""}" role="dialog" aria-modal="true"><h2>${esc(title)}</h2><div class="dbody">${body}</div><div class="dfoot"></div></div>`;
-  m.close = () => m.remove();
+  m.close = () => leave(m, 140);
   for (const [label, run, cls] of buttons) {
     const b = document.createElement("button");
     b.className = "btn " + (cls || ""); b.textContent = label;
@@ -572,6 +574,18 @@ function makeRow() {
 function set(r, key, value, apply) {
   if (r.seen[key] !== value) { r.seen[key] = value; apply(value); }
 }
+/* New connections slide in once. Rows are reused while scrolling, so this goes
+   by connection id and not by element. */
+const fresh = new Set(), calm = matchMedia("(prefers-reduced-motion: reduce)");
+let newest = -1;
+function noteNew(conns) {
+  const added = conns.filter(c => c.id > newest);
+  if (newest >= 0 && added.length <= 20 && !calm.matches) added.forEach(c => fresh.add(c.id));
+  for (const c of added) newest = Math.max(newest, c.id);
+}
+function arrive(tr) {
+  for (const td of tr.children) td.animate([{ opacity: 0, transform: "translateX(-10px)", backgroundColor: "var(--accent-soft)" }, { opacity: 1, transform: "none", backgroundColor: "var(--accent-soft)", offset: .35 }, { opacity: 1, backgroundColor: "transparent" }], { duration: 700, easing: "ease-out" });
+}
 function fill(r, c) {
   const st = c.status === "open" ? "● " + dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
   const none = c.status === "direct" || c.status === "blocked";
@@ -609,6 +623,7 @@ function renderRows() {
     if (i >= count) return r.tr.remove();
     fill(r, view[first + i]);
     if (!r.tr.isConnected) body.insertBefore(r.tr, padBottom);
+    if (fresh.delete(view[first + i].id)) arrive(r.tr);
   });
 }
 function drawConns() {
@@ -616,6 +631,7 @@ function drawConns() {
   const atEnd = !overTable && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
   const q = $("#filter").value.toLowerCase();
   let conns = S.conns;
+  noteNew(conns);
   // Rows do not disappear while the pointer is over them.
   if (overTable && !q) {
     const live = new Set(conns.map(c => c.id));
@@ -687,7 +703,11 @@ function drawGraph() {
     if (!H.length) break;
     const x = i => w - (H.length - 1 - i) * (w / 119), y = v => h - 1 - (v / max) * (h - 6);
     g.beginPath();
-    H.forEach((s, i) => i ? g.lineTo(x(i), y(s[idx])) : g.moveTo(x(i), y(s[idx])));
+    H.forEach((s, i) => { // control points at the midpoint keep the curve from overshooting
+      if (!i) return g.moveTo(x(0), y(s[idx]));
+      const m = (x(i - 1) + x(i)) / 2;
+      g.bezierCurveTo(m, y(H[i - 1][idx]), m, y(s[idx]), x(i), y(s[idx]));
+    });
     g.strokeStyle = color; g.lineWidth = 1.8; g.stroke();
     g.lineTo(w, h); g.lineTo(x(0), h); g.closePath();
     g.globalAlpha = .12; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
@@ -754,9 +774,9 @@ async function refresh() {
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     if ($("#popup").childElementCount) return closeMenus();
-    $("#overlay").lastElementChild?.close();
+    $$("#overlay .modal:not(.closing)").pop()?.close();
   }
-  if (!e.ctrlKey || $("#overlay").childElementCount) return;
+  if (!e.ctrlKey || $("#overlay .modal:not(.closing)")) return;
   const k = { n: newProfile, s: saveAs, m: manageProfiles, o: () => importProfile() }[e.key.toLowerCase()];
   if (k) { e.preventDefault(); closeMenus(); k(); }
 });
