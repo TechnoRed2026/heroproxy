@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" width="140" alt="HeroProxy"></p>
+
 # HeroProxy
 
 [English](README.md) · [فارسی](README.fa.md) · [中文](README.zh.md) · [Русский](README.ru.md)

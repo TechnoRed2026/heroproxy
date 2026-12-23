@@ -17,7 +17,7 @@ svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:
 
 #side{width:196px;flex:none;display:flex;flex-direction:column;gap:2px;padding:14px 10px 10px;background:var(--side);border-right:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px;font-size:14px}
-.logo{width:26px;height:26px;border-radius:8px;background:var(--accent);color:var(--on-accent);display:flex;align-items:center;justify-content:center;font-weight:800}
+.logo{width:30px;height:30px;flex:none}
 #side nav{display:flex;flex-direction:column;gap:2px}
 #side nav button{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--muted);text-align:left;cursor:pointer}
 #side nav button:hover,#side nav button.open{background:var(--hover);color:var(--text)}
