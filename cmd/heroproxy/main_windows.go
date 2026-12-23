@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"heroproxy/internal/app"
+	"heroproxy/internal/discover"
 	"heroproxy/internal/profile"
 	"heroproxy/internal/ui"
 	"heroproxy/internal/update"
@@ -37,6 +38,7 @@ func (p *platform) SetAutostart(b bool) error         { return win.SetAutostart(
 func (p *platform) RunningApps() []string             { return win.RunningApps() }
 func (p *platform) Open(t string) error               { return win.OpenURL(t) }
 func (p *platform) Keys() profile.Protector           { return win.DPAPI{} }
+func (p *platform) Listeners() []discover.Listener    { return win.Listeners() }
 func (p *platform) Icon(path string) ([]byte, string) { return win.IconPNG(path), "image/png" }
 func (p *platform) Update(sha string, progress func(string)) error {
 	return update.Windows(sha, progress, func(c *exec.Cmd) {
@@ -199,5 +201,6 @@ func main() {
 	}()
 	w.Run()
 	plat.cap.Stop()
+	a.Close()
 	s.Remove()
 }

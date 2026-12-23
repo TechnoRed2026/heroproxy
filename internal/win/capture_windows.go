@@ -31,6 +31,7 @@ type Capture struct {
 	mu        sync.Mutex
 	net       handle
 	dns       handle
+	in        handle // copies of incoming data, to count direct connections
 	ln        []net.Listener
 	relayPort int
 	flows     map[flowKey]*flow
@@ -60,6 +61,7 @@ type flow struct {
 	verdict engine.Verdict
 	conn    *engine.Conn
 	seen    time.Time
+	out, in packet.Meter // data of connections that pass untouched
 }
 
 func NewCapture(e *engine.Engine) *Capture { return &Capture{eng: e} }
@@ -97,6 +99,12 @@ func (c *Capture) Start() error {
 		c.closeListeners()
 		return err
 	}
+	// Counting is a nicety: capture works without it.
+	c.in, err = openDivert("inbound and !loopback and tcp and (tcp.PayloadLength > 0 or tcp.Fin or tcp.Rst)", 1, flagSniff)
+	if err != nil {
+		c.in = 0
+		c.eng.Logf("warn", "Data of direct connections will not be counted: %v", err)
+	}
 	c.quit = make(chan struct{})
 	c.active.Store(true)
 	for _, l := range c.ln {
@@ -105,6 +113,10 @@ func (c *Capture) Start() error {
 	c.wg.Add(2)
 	go c.loop(c.net)
 	go c.sniff(c.dns)
+	if c.in != 0 {
+		c.wg.Add(1)
+		go c.count(c.in)
+	}
 	go c.reap(c.quit)
 	flushDNS()
 	c.eng.Logf("info", "Traffic capture started (relay port %d)", c.relayPort)
@@ -119,7 +131,7 @@ func (c *Capture) closeListeners() {
 
 func (c *Capture) Stop() {
 	c.mu.Lock()
-	quit, nh, dh := c.quit, c.net, c.dns
+	quit, nh, dh, ih := c.quit, c.net, c.dns, c.in
 	c.quit = nil
 	c.active.Store(false)
 	c.mu.Unlock()
@@ -129,12 +141,19 @@ func (c *Capture) Stop() {
 	close(quit)
 	nh.stop()
 	dh.stop()
+	if ih != 0 {
+		ih.stop()
+	}
 	c.wg.Wait()
 	nh.close()
 	dh.close()
+	if ih != 0 {
+		ih.close()
+	}
 	c.closeListeners()
 	c.eng.KillAll() // their packets are no longer redirected
-	flushDNS()      // forget placeholder addresses
+	c.eng.EndDirect()
+	flushDNS() // forget placeholder addresses
 	c.eng.Logf("info", "Traffic capture stopped")
 }
 
@@ -241,13 +260,15 @@ func (c *Capture) tcp(h handle, p packet.Packet, a *divertAddr) {
 	c.mu.Lock()
 	f := c.flows[key]
 	// A SYN long after the last packet is a new connection reusing the ports.
+	var old *engine.Conn
 	if f != nil && syn && time.Since(f.seen) > 30*time.Second {
-		f = nil
+		old, f = f.conn, nil
 	}
 	if f != nil {
 		f.seen = time.Now()
 	}
 	c.mu.Unlock()
+	c.eng.End(old)
 	if f == nil {
 		if !syn {
 			h.send(p.B, a) // opened before capture started
@@ -268,6 +289,50 @@ func (c *Capture) tcp(h handle, p packet.Packet, a *divertAddr) {
 		}
 	default:
 		h.send(p.B, a)
+		if f.conn != nil {
+			seq, n := p.TCPData()
+			c.mu.Lock()
+			f.conn.Sent.Add(int64(f.out.Add(seq, n)))
+			c.mu.Unlock()
+			if p.Flags()&(packet.FIN|packet.RST) != 0 {
+				c.eng.End(f.conn)
+			}
+		}
+	}
+}
+
+// count adds up what arrives on connections that pass untouched. It only reads
+// copies of the packets.
+func (c *Capture) count(h handle) {
+	defer c.wg.Done()
+	buf := make([]byte, 65535)
+	var a divertAddr
+	for {
+		n, err := h.recv(buf, &a)
+		if err != nil {
+			if errors.Is(err, windows.ERROR_NO_DATA) || !c.Running() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		p, ok := packet.Parse(buf[:n])
+		if !ok || p.Proto != packet.TCP {
+			continue
+		}
+		key := flowKey{netip.AddrPortFrom(p.Dst().Unmap(), uint16(p.DstPort())), netip.AddrPortFrom(p.Src().Unmap(), uint16(p.SrcPort()))}
+		var reset *engine.Conn
+		c.mu.Lock()
+		if f := c.flows[key]; f != nil && f.verdict == engine.Pass && f.conn != nil {
+			f.seen = time.Now()
+			seq, size := p.TCPData()
+			f.conn.Recv.Add(int64(f.in.Add(seq, size)))
+			if p.Flags()&packet.RST != 0 {
+				reset = f.conn
+			}
+		}
+		c.mu.Unlock()
+		c.eng.End(reset)
 	}
 }
 
@@ -452,9 +517,13 @@ func (c *Capture) reap(quit chan struct{}) {
 		for _, r := range append(tcpRows(false), tcpRows(true)...) {
 			live[flowKey{r.local, r.remote}] = true
 		}
+		var gone []*engine.Conn
 		c.mu.Lock()
 		for k, f := range c.flows {
 			if !live[k] && time.Since(f.seen) > time.Minute {
+				if f.verdict == engine.Pass {
+					gone = append(gone, f.conn)
+				}
 				delete(c.flows, k)
 				peer := netip.AddrPortFrom(k.remote.Addr(), k.local.Port())
 				if c.peers[peer] == f {
@@ -463,6 +532,9 @@ func (c *Capture) reap(quit chan struct{}) {
 			}
 		}
 		c.mu.Unlock()
+		for _, conn := range gone {
+			c.eng.End(conn)
+		}
 	}
 }
 

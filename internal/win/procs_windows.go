@@ -5,12 +5,14 @@ import (
 	"net/netip"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
+	"heroproxy/internal/discover"
 	"heroproxy/internal/engine"
 )
 
@@ -170,5 +172,18 @@ func RunningApps() []string {
 		out = append(out, n)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// Listeners returns the TCP ports other programs accept connections on.
+func Listeners() []discover.Listener {
+	var out []discover.Listener
+	for _, r := range append(tcpRows(false), tcpRows(true)...) {
+		if r.state != stateListen || r.pid == os.Getpid() {
+			continue
+		}
+		path := processInfo(r.pid).Path
+		out = append(out, discover.Listener{Addr: r.local, App: path[strings.LastIndexByte(path, '\\')+1:]})
+	}
 	return out
 }

@@ -372,13 +372,36 @@ function picker(el, heads, rows, sel, onSel, onDbl) {
   });
 }
 
+/* Looks for proxy programs listening on this computer. */
+function findDialog(p, add) {
+  const d = dialog("Local proxies", `<div id="found"></div>`, [["Close", null, "primary"]]);
+  const box = $("#found", d);
+  let list = [];
+  const has = f => p.proxies.some(x => x.port === f.port && (x.address === f.address || x.address === "localhost"));
+  const show = () => {
+    box.innerHTML = list.length ? list.map((f, i) => `<div class="found"><div><b>${esc(f.address)}:${f.port}</b><span class="muted">${esc(f.type)}${f.app ? " · " + esc(f.app) : ""}${f.auth ? " · needs a login" : ""}</span></div><button class="btn" data-i="${i}" ${has(f) ? "disabled" : ""}>${has(f) ? "Added" : "Add"}</button></div>`).join("")
+      : '<p class="muted">No proxy was found. Start your proxy program (for example an Xray or V2Ray client), then try again.</p>';
+  };
+  box.onclick = e => {
+    const b = e.target.closest("[data-i]"); if (!b) return;
+    const f = list[+b.dataset.i];
+    const proxy = { type: f.type, address: f.address, port: f.port, auth: false, username: "", password: "", flags: "48", label: f.app ? f.app.replace(/\.exe$/i, "") : "" };
+    // A login has to be typed, so the editor opens instead.
+    if (f.auth) return proxyEditor({ ...proxy, auth: true }, async x => { await add(x); show(); });
+    add(proxy).then(show);
+    show();
+  };
+  box.innerHTML = '<div class="busy"><i class="spin"></i>Looking…</div>';
+  call("findProxies").then(r => { list = r || []; show(); }, () => show());
+}
+
 async function proxiesDialog() {
   await loadProfile();
   const p = clone(P);
   let si = p.proxies.length ? 0 : -1, ci = p.chains.length ? 0 : -1;
   const m = dialog("Proxy Servers", `
     <div class="box" id="plist"></div>
-    <div class="row"><button class="btn" id="padd">Add…</button><button class="btn" id="pedit">Edit…</button><button class="btn danger" id="pdel">Remove</button><button class="btn" id="pchk">Check…</button></div>
+    <div class="row"><button class="btn" id="padd">Add…</button><button class="btn" id="pedit">Edit…</button><button class="btn danger" id="pdel">Remove</button><button class="btn" id="pchk">Check…</button><span class="spacer"></span><button class="btn" id="pfind">Find local proxies…</button></div>
     <b>Proxy chains</b>
     <div class="box" id="chlist"></div>
     <div class="row"><button class="btn" id="cadd">Create…</button><button class="btn" id="cedit">Edit…</button><button class="btn danger" id="cdel">Remove</button></div>`,
@@ -387,11 +410,13 @@ async function proxiesDialog() {
     picker($("#plist", m), ["Name", "Address", "Port", "Protocol", "Login"], p.proxies.map(x => [esc(x.label || "—"), esc(x.address), x.port, esc(x.type), x.auth ? esc(x.username) : "—"]), si, i => { si = i; }, () => $("#pedit", m).click());
     picker($("#chlist", m), ["Name", "Type", "Proxies"], p.chains.map(c => [esc(c.name), esc(c.type.replace("_", " ")), esc(c.items.filter(i => i.enabled).map(i => { const x = p.proxies.find(q => q.id === i.id); return x ? proxyName(x) : "?"; }).join(c.type === "simple" ? " → " : ", "))]), ci, i => { ci = i; }, () => $("#cedit", m).click());
   };
-  $("#padd", m).onclick = () => proxyEditor(null, async x => {
+  const added = async x => {
     x.id = nextID(p); p.proxies.push(x); si = p.proxies.length - 1; draw();
     const def = p.rules[p.rules.length - 1];
     if (p.proxies.length === 1 && def.action === "Direct" && await confirmBox("Default rule", "Send all traffic through this proxy by default?", "Use by default")) { def.action = "Proxy"; def.ref = x.id; }
-  });
+  };
+  $("#padd", m).onclick = () => proxyEditor(null, added);
+  $("#pfind", m).onclick = () => findDialog(p, added);
   $("#pedit", m).onclick = () => { if (p.proxies[si]) proxyEditor(p.proxies[si], x => { p.proxies[si] = x; draw(); }); };
   $("#pchk", m).onclick = () => { if (p.proxies[si]) checkDialog(p.proxies[si]); };
   $("#pdel", m).onclick = async () => {
@@ -699,8 +724,8 @@ function arrive(tr) {
   for (const td of tr.children) td.animate([{ opacity: 0, transform: "translateX(-10px)", backgroundColor: "var(--accent-soft)" }, { opacity: 1, transform: "none", backgroundColor: "var(--accent-soft)", offset: .35 }, { opacity: 1, backgroundColor: "transparent" }], { duration: 700, easing: "ease-out" });
 }
 function fill(r, c) {
-  const st = c.status === "open" ? "● " + dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
-  const none = c.status === "direct" || c.status === "blocked";
+  const st = c.status === "open" || c.status === "direct" ? "● " + dur(c.secs) : c.status === "closed" ? "closed " + dur(c.secs) : c.status === "error" ? c.error : c.status;
+  const none = c.status === "blocked" || (c.status === "direct" && !c.sent && !c.recv);
   set(r, "id", c.id, v => { r.tr.dataset.id = v; });
   set(r, "cls", (c.status === "closed" ? "closed " : "") + (c.id === selected ? "sel" : ""), v => { r.tr.className = v; });
   const src = iconFor(c.path);
@@ -745,7 +770,7 @@ function renderRows() {
 /* ---------- filtering and sorting the connection list ---------- */
 let F = { state: "all", direct: true, proxied: true, blocked: true, apps: [], rules: [], sort: "", dir: 1 }, filtersLoaded = false;
 const kind = c => c.status === "blocked" ? "blocked" : c.via === "Direct" ? "direct" : "proxied";
-const live = c => c.status === "open" || c.status === "connecting";
+const live = c => c.status === "open" || c.status === "connecting" || c.status === "direct";
 const shown = c => F[kind(c)] && !F.apps.includes(c.app) && !F.rules.includes(c.rule) &&
   (F.state === "all" || (F.state === "active" ? live(c) : c.status === "error"));
 function loadFilters() {
@@ -801,7 +826,7 @@ function drawConns() {
   // Rows do not disappear while the pointer is over them.
   if (overTable && !q) {
     const live = new Set(conns.map(c => c.id));
-    const kept = view.filter(c => !live.has(c.id)).map(c => ({ ...c, status: c.status === "open" ? "closed" : c.status }));
+    const kept = view.filter(c => !live.has(c.id)).map(c => ({ ...c, status: c.status === "open" || c.status === "direct" ? "closed" : c.status }));
     if (kept.length) conns = [...conns, ...kept].sort((a, b) => a.id - b.id);
   }
   const total = conns.length;
@@ -980,7 +1005,45 @@ function routeColor(name) {
   if (!routeColors.has(name)) routeColors.set(name, ["var(--accent)", "#e0792b", "#0f9d8a", "#b554b0"][routeColors.size % 4]);
   return routeColors.get(name);
 }
+/* Usage kept across restarts, by day and by month. */
+let span = "7d", usage = null, usageAt = 0, usageBusy = false;
+async function loadUsage() {
+  if (usageBusy) return;
+  usageBusy = true;
+  const asked = span;
+  try {
+    const r = await call("usage", { name: asked });
+    if (r && asked === span) { usage = r; usageAt = Date.now(); }
+  } finally { usageBusy = false; }
+  if (tab === "stats" && statsBy === "history") drawStats();
+}
+const bucketName = (key, long) => {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d || 1).toLocaleDateString("en", d ? { month: "short", day: "numeric", ...(long && { weekday: "short" }) } : { month: "short", ...(long && { year: "numeric" }) });
+};
+function drawHistory(tabs) {
+  if (Date.now() - usageAt > 10000) loadUsage();
+  const ranges = `<div class="seg">${[["7d", "7 days"], ["30d", "30 days"], ["12m", "12 months"]].map(([v, l]) => `<button data-span="${v}" class="${span === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  let body = '<p class="muted">Loading…</p>';
+  if (usage) {
+    const all = usage.buckets.reduce((n, b) => [n[0] + b.sent, n[1] + b.recv], [0, 0]);
+    const top = niceMax(Math.max(1024, ...usage.buckets.map(b => b.sent + b.recv)));
+    const every = usage.buckets.length > 12 ? 5 : 1, last = usage.buckets.length - 1;
+    const most = Math.max(1, ...usage.apps.map(a => a.sent + a.recv));
+    body = `<p class="total"><b>${size(all[0] + all[1])}</b> <span class="muted">↓ ${size(all[1])} · ↑ ${size(all[0])}</span></p>
+      <div class="keys"><span><i style="background:var(--down)"></i>Download</span><span><i style="background:var(--up)"></i>Upload</span></div>
+      <div class="days"><div class="scale"><span>${size(top)}</span><span>${size(top / 2)}</span><span>0</span></div>
+      <div class="columns">${usage.buckets.map((b, i) => `<div class="column" tabindex="0" data-tip="${bucketName(b.key, true)}&#10;↓ ${size(b.recv)}&#10;↑ ${size(b.sent)}"><div class="stack">${b.sent ? `<i class="up" style="height:${b.sent / top * 100}%"></i>` : ""}${b.recv ? `<i class="down" style="height:${b.recv / top * 100}%"></i>` : ""}</div><span>${(last - i) % every ? "" : bucketName(b.key)}</span></div>`).join("")}</div></div>
+      <table class="grid"><colgroup><col style="width:30%"><col><col style="width:110px"><col style="width:110px"></colgroup>
+      <thead><tr><th>Application</th><th>Share of data</th><th class="num">Sent</th><th class="num">Received</th></tr></thead>
+      <tbody>${usage.apps.slice(0, 50).map(a => `<tr><td title="${esc(a.name)}">${appCell(a.name)}</td><td><div class="bar"><i style="width:${Math.max(1, (a.sent + a.recv) / most * 100)}%"></i></div></td><td class="num">${size(a.sent)}</td><td class="num">${size(a.recv)}</td></tr>`).join("")}</tbody></table>
+      ${usage.apps.length ? '<div><button class="btn danger" data-clear>Clear history…</button></div>' : '<p class="muted">Nothing recorded yet.</p>'}`;
+  }
+  html($("#stats"), `${tabs}<div class="ranges">${ranges}</div>${body}`);
+}
 function drawStats() {
+  const tabs = [["byApp", "Applications"], ["byRule", "Rules"], ["byProxy", "Proxies"], ["history", "History"]].map(([v, l]) => `<button data-by="${v}" class="${statsBy === v ? "on" : ""}">${l}</button>`).join("");
+  if (statsBy === "history") return drawHistory(`<div class="seg">${tabs}</div>`);
   const all = S.byProxy.reduce((n, t) => n + t.conns, 0);
   const share = [...S.byProxy].filter(t => t.conns).sort((a, b) => b.conns - a.conns);
   const percent = n => all ? Math.round(n / all * 100) : 0;
@@ -990,7 +1053,6 @@ function drawStats() {
   const weight = t => statsSort === "conns" ? t.conns : t.sent + t.recv;
   const list = [...S[statsBy]].sort((a, b) => weight(b) - weight(a) || a.name.localeCompare(b.name)).slice(0, 50);
   const most = Math.max(1, ...list.map(weight));
-  const tabs = [["byApp", "Applications"], ["byRule", "Rules"], ["byProxy", "Proxies"]].map(([v, l]) => `<button data-by="${v}" class="${statsBy === v ? "on" : ""}">${l}</button>`).join("");
   const head = (key, label) => `<th class="num sortable" data-order="${key}" data-dir="${statsSort === key ? "down" : ""}">${label}</th>`;
   html($("#stats"), `<div class="cards">${card("Data", size(S.sent + S.recv), `↓ ${size(S.recv)} · ↑ ${size(S.sent)}`)}${card("Connections", S.opened, S.active + " active")}${card("Failed", S.failed, S.opened ? Math.round(S.failed / S.opened * 100) + "% of all" : "")}${card("Blocked", S.blocked, "by rules")}${card("Running for", dur(S.uptime))}</div>
     ${routes}
@@ -998,10 +1060,15 @@ function drawStats() {
     <table class="grid"><colgroup><col style="width:28%"><col><col style="width:80px"><col style="width:100px"><col style="width:100px"></colgroup>
     <thead><tr><th>${statsBy === "byApp" ? "Application" : statsBy === "byRule" ? "Rule" : "Proxy"}</th><th>Share of ${statsSort === "conns" ? "connections" : "data"}</th>${head("conns", "Conns")}<th class="num">Sent</th>${head("traffic", "Received")}</tr></thead>
     <tbody>${list.map(t => `<tr><td title="${esc(t.name)}">${statsBy === "byApp" ? appCell(t.name) : esc(t.name)}</td><td><div class="bar"><i style="width:${weight(t) ? Math.max(1, weight(t) / most * 100) : 0}%"></i></div></td><td class="num">${t.conns}</td><td class="num">${size(t.sent)}</td><td class="num">${size(t.recv)}</td></tr>`).join("")}</tbody></table>
-    ${list.length ? "" : '<p class="muted">Nothing yet.</p>'}
-    <p class="muted">Data of direct connections is not measured.</p>`);
+    ${list.length ? "" : '<p class="muted">Nothing yet.</p>'}`);
 }
-$("#stats").onclick = e => {
+$("#stats").onclick = async e => {
+  const range = e.target.closest("[data-span]");
+  if (range) { span = range.dataset.span; usage = null; usageAt = 0; return drawStats(); }
+  if (e.target.closest("[data-clear]")) {
+    if (await confirmBox("Clear history", "Delete the recorded usage of all days? This cannot be undone.", "Delete")) { await call("clearUsage"); usage = null; usageAt = 0; drawStats(); }
+    return;
+  }
   const by = e.target.closest("[data-by]"), order = e.target.closest("[data-order]");
   if (by) statsBy = by.dataset.by;
   else if (order) statsSort = order.dataset.order;

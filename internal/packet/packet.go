@@ -264,3 +264,46 @@ func Addresses(m []byte) (string, []netip.Addr) {
 func IsSTUN(b []byte) bool {
 	return len(b) >= 20 && b[0]&0xC0 == 0 && binary.BigEndian.Uint32(b[4:]) == 0x2112A442
 }
+
+// TCPData returns the sequence number and the data length of a TCP packet.
+func (p Packet) TCPData() (seq uint32, n int) {
+	seq = binary.BigEndian.Uint32(p.B[p.L4+4:])
+	end := len(p.B)
+	// Trust the IP header over the buffer, which can hold padding.
+	if p.V6 {
+		if l := 40 + int(binary.BigEndian.Uint16(p.B[4:])); l > 40 && l < end {
+			end = l
+		}
+	} else if l := int(binary.BigEndian.Uint16(p.B[2:])); l > 0 && l < end {
+		end = l
+	}
+	return seq, max(0, end-p.L4-int(p.B[p.L4+12]>>4)*4)
+}
+
+// Meter counts the bytes of one direction of a TCP stream by how far its
+// sequence numbers advance, so that retransmissions are not counted twice.
+type Meter struct {
+	next uint32
+	set  bool
+}
+
+// Add returns how many new bytes the segment brings.
+func (m *Meter) Add(seq uint32, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	end := seq + uint32(n)
+	if !m.set {
+		m.set, m.next = true, end
+		return n
+	}
+	d := int32(end - m.next)
+	if d <= 0 {
+		return 0
+	}
+	m.next = end
+	if d > 16<<20 { // not the same stream any more
+		return n
+	}
+	return int(d)
+}

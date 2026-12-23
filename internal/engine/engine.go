@@ -56,6 +56,7 @@ type Conn struct {
 	errText    string
 	end        time.Time
 	counted    bool
+	active     time.Time // last time data moved
 	cancel     func()
 	prof       *profile.Profile
 }
@@ -106,6 +107,7 @@ type Engine struct {
 	byRule  map[string]*Total
 	byProxy map[string]*Total
 	started time.Time
+	usage   map[string][2]int64 // sent, received per application since DrainUsage
 
 	fake     map[string]netip.Addr // name -> fake IP
 	fakeName map[netip.Addr]string
@@ -117,6 +119,7 @@ func New(p *profile.Profile) *Engine {
 	p.Normalize()
 	e := &Engine{
 		prof: p, conns: map[int64]*Conn{}, started: time.Now(),
+		usage: map[string][2]int64{},
 		byApp: map[string]*Total{}, byRule: map[string]*Total{}, byProxy: map[string]*Total{},
 		fake: map[string]netip.Addr{}, fakeName: map[netip.Addr]string{}, names: map[netip.Addr]string{},
 	}
@@ -285,7 +288,7 @@ func (e *Engine) Decide(pr Process, ip netip.Addr, port int) (Verdict, *Conn) {
 		app = "pid " + strconv.Itoa(pr.PID)
 	}
 	e.nextID++
-	c := &Conn{ID: e.nextID, PID: pr.PID, App: app, Path: pr.Path, Host: host, IP: ip, Port: port, Rule: r, Start: time.Now(), status: "connecting", prof: p}
+	c := &Conn{ID: e.nextID, PID: pr.PID, App: app, Path: pr.Path, Host: host, IP: ip, Port: port, Rule: r, Start: time.Now(), active: time.Now(), status: "connecting", prof: p}
 	e.conns[c.ID] = c
 	e.opened++
 	switch r.Action {
@@ -351,6 +354,46 @@ func (e *Engine) flushLocked(c *Conn) {
 	}
 	e.sent += ds
 	e.recv += dr
+	c.active = time.Now()
+	u := e.usage[c.App]
+	e.usage[c.App] = [2]int64{u[0] + ds, u[1] + dr}
+}
+
+// DrainUsage returns the data moved by each application since the last call.
+func (e *Engine) DrainUsage() map[string][2]int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	u := e.usage
+	e.usage = map[string][2]int64{}
+	return u
+}
+
+// End records that a connection which is not relayed has closed.
+func (e *Engine) End(c *Conn) {
+	if c == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.endLocked(c)
+}
+
+func (e *Engine) endLocked(c *Conn) {
+	if c.status != "direct" || !c.end.IsZero() {
+		return
+	}
+	e.flushLocked(c)
+	c.status, c.end = "closed", time.Now()
+	c.sr, c.rr = 0, 0
+}
+
+// EndDirect ends every connection that is only being watched.
+func (e *Engine) EndDirect() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, c := range e.conns {
+		e.endLocked(c)
+	}
 }
 
 func (e *Engine) tick() {
@@ -360,8 +403,9 @@ func (e *Engine) tick() {
 	for id, c := range e.conns {
 		e.flushLocked(c)
 		ttl := 8 * time.Second
-		if c.status == "direct" && time.Since(c.Start) > 30*time.Second {
-			delete(e.conns, id) // not relayed, so its end cannot be observed
+		// A watched connection normally ends through End; this catches the rest.
+		if c.status == "direct" && time.Since(c.active) > 15*time.Minute {
+			delete(e.conns, id)
 		} else if !c.end.IsZero() && time.Since(c.end) > ttl {
 			delete(e.conns, id)
 		}

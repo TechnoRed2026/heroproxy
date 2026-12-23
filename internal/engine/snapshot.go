@@ -69,7 +69,7 @@ func (e *Engine) Snapshot(after int64) Snapshot {
 		if !c.end.IsZero() {
 			end = c.end
 		}
-		if c.status == "open" || c.status == "connecting" {
+		if c.status == "open" || c.status == "connecting" || c.status == "direct" {
 			s.Active++
 		}
 		s.Conns = append(s.Conns, ConnView{
@@ -99,7 +99,7 @@ func trim(v []ConnView, limit int) []ConnView {
 	}
 	out := v[:0]
 	for _, c := range v {
-		if drop > 0 && c.Status != "open" && c.Status != "connecting" {
+		if drop > 0 && c.Status != "open" && c.Status != "connecting" && c.Status != "direct" {
 			drop--
 			continue
 		}

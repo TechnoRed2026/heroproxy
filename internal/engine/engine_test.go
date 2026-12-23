@@ -218,3 +218,33 @@ func TestDecide(t *testing.T) {
 		t.Error("name resolution choices")
 	}
 }
+
+func TestWatchedConnectionIsCountedUntilItEnds(t *testing.T) {
+	p := profile.New()
+	p.Options.HandleDirect = false
+	e := New(p)
+	v, c := e.Decide(Process{PID: 7, Path: `C:\a\game.exe`}, netip.MustParseAddr("203.0.113.9"), 443)
+	if v != Pass || c == nil {
+		t.Fatalf("verdict %v", v)
+	}
+	c.Start = time.Now().Add(-time.Hour)
+	c.Sent.Add(10)
+	c.Recv.Add(200)
+	e.tick()
+	s := e.Snapshot(0)
+	if len(s.Conns) != 1 || s.Active != 1 || s.Sent != 10 || s.Recv != 200 {
+		t.Fatalf("snapshot %+v", s)
+	}
+	c.Recv.Add(5)
+	e.End(c)
+	s = e.Snapshot(0)
+	if s.Conns[0].Status != "closed" || s.Recv != 205 || s.Active != 0 {
+		t.Fatalf("after the end: %+v", s)
+	}
+	if u := e.DrainUsage()["game.exe"]; u != [2]int64{10, 205} {
+		t.Fatalf("usage %v", u)
+	}
+	if len(e.DrainUsage()) != 0 {
+		t.Fatal("usage was reported twice")
+	}
+}

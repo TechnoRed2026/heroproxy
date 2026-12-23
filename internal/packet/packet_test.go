@@ -57,3 +57,30 @@ func TestSTUN(t *testing.T) {
 		t.Fatal("STUN detection")
 	}
 }
+
+func TestMeterSkipsRetransmissions(t *testing.T) {
+	var m Meter
+	total := 0
+	start := uint32(0xffffff00) // the numbers wrap around
+	for _, s := range []struct {
+		off, n int
+	}{{0, 200}, {200, 200}, {200, 200}, {0, 100}, {600, 100}, {400, 200}, {700, 0}, {650, 100}} {
+		total += m.Add(start+uint32(s.off), s.n)
+	}
+	if total != 750 {
+		t.Fatalf("counted %d bytes, want 750", total)
+	}
+}
+
+func TestTCPData(t *testing.T) {
+	b := make([]byte, 20+32+5+6) // IP, TCP with options, data, padding
+	b[0] = 0x45
+	b[3] = 20 + 32 + 5
+	b[9] = TCP
+	b[27] = 9
+	b[32] = 8 << 4
+	p, ok := Parse(b)
+	if seq, n := p.TCPData(); !ok || seq != 9 || n != 5 {
+		t.Fatalf("ok %v seq %d length %d", ok, seq, n)
+	}
+}

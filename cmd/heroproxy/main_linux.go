@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"heroproxy/internal/app"
+	"heroproxy/internal/discover"
 	"heroproxy/internal/engine"
 	"heroproxy/internal/linux"
 	"heroproxy/internal/profile"
@@ -39,6 +40,7 @@ type platform struct {
 	cap  *linux.Capture
 	demo atomic.Bool // pretend to capture, for the -demo preview
 	sim  bool
+	save func() // writes the usage history
 }
 
 func (p *platform) Start() error {
@@ -74,6 +76,7 @@ func (p *platform) SetAutostart(on bool) error {
 	return nil
 }
 func (p *platform) RunningApps() []string             { return linux.RunningApps() }
+func (p *platform) Listeners() []discover.Listener    { return linux.Listeners() }
 func (p *platform) Icon(path string) ([]byte, string) { return linux.Icon(path) }
 func (p *platform) Update(sha string, progress func(string)) error {
 	if p.sim {
@@ -103,6 +106,7 @@ func (p *platform) Window(action string, _ bool) {
 	if action == "exit" {
 		time.AfterFunc(300*time.Millisecond, func() {
 			p.Stop()
+			p.save()
 			os.Exit(0)
 		})
 	}
@@ -222,6 +226,7 @@ func main() {
 		log.Fatal(err)
 	}
 	p.cap = linux.New(a.Eng)
+	p.save = a.Close
 	secret, err := token(*dir)
 	if err != nil {
 		log.Fatal(err)
@@ -236,6 +241,7 @@ func main() {
 	go func() {
 		<-signals
 		p.Stop()
+		a.Close()
 		os.Exit(0)
 	}()
 	a.Boot()

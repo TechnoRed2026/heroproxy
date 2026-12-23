@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"heroproxy/internal/discover"
 	"heroproxy/internal/engine"
 )
 
@@ -129,5 +130,27 @@ func RunningApps() []string {
 		out = append(out, n)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// Listeners returns the TCP ports other programs accept connections on.
+func Listeners() []discover.Listener {
+	owner := map[string]int{}
+	for _, pid := range pids() {
+		if pid != os.Getpid() {
+			for inode := range inodesOf(pid) {
+				owner[inode] = pid
+			}
+		}
+	}
+	var out []discover.Listener
+	for _, s := range sockets() {
+		pid, ok := owner[s.inode]
+		if s.state != "0A" || !ok {
+			continue
+		}
+		path := exePath(pid)
+		out = append(out, discover.Listener{Addr: s.local, App: path[strings.LastIndexByte(path, '/')+1:]})
+	}
 	return out
 }

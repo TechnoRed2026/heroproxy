@@ -17,10 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"heroproxy/internal/discover"
 	"heroproxy/internal/engine"
 	"heroproxy/internal/profile"
 	"heroproxy/internal/proxy"
 	"heroproxy/internal/update"
+	"heroproxy/internal/usage"
 )
 
 // Version is set at build time.
@@ -45,6 +47,7 @@ type Platform interface {
 	Icon(path string) (data []byte, mime string)
 	Update(sha string, progress func(string)) error
 	Restart() error
+	Listeners() []discover.Listener // TCP ports other programs listen on
 }
 
 // UpdateState is what the interface shows about newer versions.
@@ -89,6 +92,7 @@ type App struct {
 	updating   bool
 	lastCheck  time.Time
 	icons      map[string]string // program path to data URL
+	history    *usage.Store
 }
 
 func New(dir string, p Platform) (*App, error) {
@@ -108,6 +112,7 @@ func New(dir string, p Platform) (*App, error) {
 		a.Eng.SetLogFile(a.logPath())
 	}
 	a.Eng.Logf("info", "HeroProxy %s", Version)
+	a.openUsage()
 	if _, err := os.Stat(a.path(a.set.Current)); errors.Is(err, os.ErrNotExist) {
 		if err := a.persist(); err != nil {
 			return nil, err
@@ -409,6 +414,7 @@ func (a *App) apply() error {
 			stage("Restarting…")
 			a.Eng.Logf("ok", "Updated to %.7s, restarting", sha)
 			time.Sleep(1500 * time.Millisecond) // let the interface show it
+			a.Close()
 			err = a.Plat.Restart()
 		}
 		if err != nil {
@@ -590,6 +596,13 @@ func (a *App) Call(method string, raw []byte) (any, error) {
 			return nil, err
 		}
 		return map[string]string{"name": a.set.Current + ".ppx", "data": string(b)}, nil
+	case "usage":
+		return a.usageReport(in.Name), nil
+	case "clearUsage":
+		a.Eng.DrainUsage()
+		return nil, a.history.Clear()
+	case "findProxies":
+		return a.findProxies(), nil
 	case "checkUpdate":
 		return a.check()
 	case "applyUpdate":

@@ -8,6 +8,8 @@
 
 ## 安装与更新
 
+每个版本的现成下载都在 [Releases](https://github.com/TechnoRed2026/heroproxy/releases/latest) 页面，安装脚本和应用内更新也会直接使用它们。
+
 有新版本时，侧边栏会出现 **Update now** 按钮。也可以用下面的命令更新。
 
 **Windows**（PowerShell）：

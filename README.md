@@ -10,6 +10,8 @@ Per-application proxy manager for **Windows 10/11 (64-bit)** and **Linux**, writ
 
 When a newer version exists, HeroProxy shows an **Update now** button in the sidebar. You can also update with the commands below.
 
+Ready-made downloads for every version are on the [Releases](https://github.com/TechnoRed2026/heroproxy/releases/latest) page. The installers and the updater use them, and build from source only while a new one is still being published. On Windows, unzip `HeroProxy-windows-x64.zip`, run `get-windivert.ps1` once, then `HeroProxy.exe`.
+
 **Windows** (PowerShell):
 
 ```powershell

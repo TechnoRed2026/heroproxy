@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,17 +137,77 @@ func findGo() (string, error) {
 	return "", errors.New("Go was not found; run the install command from the README once")
 }
 
-// Windows builds commit sha and puts it in place of the running program. The
-// old program is only touched after the build has succeeded.
+// Fetches a release file; tests replace it.
+var download = func(url string) ([]byte, error) { return get(url, 128<<20, 5*time.Minute) }
+
+// release returns a file that was built for commit sha, checked against the
+// release's list of hashes. It fails while the build is not published yet.
+func release(sha, name string) ([]byte, error) {
+	base := "https://github.com/" + Repo + "/releases/download/build-" + sha + "/"
+	sums, err := download(base + "SHA256SUMS")
+	if err != nil {
+		return nil, err
+	}
+	want := ""
+	for _, line := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
+			want = f[0]
+		}
+	}
+	if want == "" {
+		return nil, errors.New("the release has no " + name)
+	}
+	data, err := download(base + name)
+	if err != nil {
+		return nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+		return nil, errors.New(name + " does not match its hash")
+	}
+	return data, nil
+}
+
+// build compiles commit sha on this computer and returns where its source and
+// the program are.
+func build(sha, work string, progress func(string), prepare func(*exec.Cmd)) (src, built string, err error) {
+	gobin, err := findGo()
+	if err != nil {
+		return "", "", err
+	}
+	progress("Downloading…")
+	data, err := get("https://github.com/"+Repo+"/archive/"+sha+".zip", 64<<20, 3*time.Minute)
+	if err != nil {
+		return "", "", err
+	}
+	src = filepath.Join(work, "src")
+	if err := unpack(data, src); err != nil {
+		return "", "", err
+	}
+
+	progress("Building… this can take a minute")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	built = filepath.Join(work, "HeroProxy.exe")
+	cmd := exec.CommandContext(ctx, gobin, "build", "-trimpath", "-ldflags", "-H windowsgui -s -w -X heroproxy/internal/app.Commit="+sha, "-o", built, "./cmd/heroproxy")
+	cmd.Dir = src
+	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if prepare != nil {
+		prepare(cmd)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", "", fmt.Errorf("the build failed: %s", tail(string(out)))
+	}
+	return src, built, nil
+}
+
+// Windows gets commit sha, ready-made when it has been published and built here
+// otherwise, and puts it in place of the running program. The old program is
+// only touched once the new one is complete.
 func Windows(sha string, progress func(string), prepare func(*exec.Cmd)) error {
 	if !ValidSHA(sha) {
 		return errors.New("bad version")
 	}
 	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	gobin, err := findGo()
 	if err != nil {
 		return err
 	}
@@ -157,27 +218,15 @@ func Windows(sha string, progress func(string), prepare func(*exec.Cmd)) error {
 	defer os.RemoveAll(work)
 
 	progress("Downloading…")
-	data, err := get("https://github.com/"+Repo+"/archive/"+sha+".zip", 64<<20, 3*time.Minute)
-	if err != nil {
+	var src, built string
+	if data, err := release(sha, "HeroProxy-windows-x64.zip"); err == nil && runtime.GOARCH == "amd64" {
+		src = filepath.Join(work, "release")
+		if err := unpack(data, src); err != nil {
+			return err
+		}
+		built = filepath.Join(src, "HeroProxy.exe")
+	} else if src, built, err = build(sha, work, progress, prepare); err != nil {
 		return err
-	}
-	src := filepath.Join(work, "src")
-	if err := unpack(data, src); err != nil {
-		return err
-	}
-
-	progress("Building… this can take a minute")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	built := filepath.Join(work, "HeroProxy.exe")
-	cmd := exec.CommandContext(ctx, gobin, "build", "-trimpath", "-ldflags", "-H windowsgui -s -w -X heroproxy/internal/app.Commit="+sha, "-o", built, "./cmd/heroproxy")
-	cmd.Dir = src
-	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
-	if prepare != nil {
-		prepare(cmd)
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("the build failed: %s", tail(string(out)))
 	}
 
 	progress("Installing…")
@@ -220,7 +269,8 @@ func swap(built, exe string) error {
 	return nil
 }
 
-// Linux runs the installer of commit sha, which also fetches Go when needed.
+// Linux runs the installer of commit sha, which downloads the program or builds
+// it.
 func Linux(sha string, progress func(string)) error {
 	if !ValidSHA(sha) {
 		return errors.New("bad version")
@@ -232,7 +282,7 @@ func Linux(sha string, progress func(string)) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	progress("Building… this can take a minute")
+	progress("Installing…")
 	cmd := exec.CommandContext(ctx, "bash")
 	cmd.Stdin = bytes.NewReader(script)
 	cmd.Env = append(os.Environ(), "HEROPROXY_REF="+sha, "HEROPROXY_FROM_APP=1")

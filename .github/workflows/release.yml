@@ -1,0 +1,46 @@
+# Tests every push to main and publishes ready-made programs for it. The
+# installers and the in-app updater download from the release named after the
+# commit, and build from source while it does not exist.
+name: release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - name: Test
+        run: go test ./...
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          flags="-s -w -X heroproxy/internal/app.Commit=$GITHUB_SHA"
+          mkdir -p out/HeroProxy
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui $flags" -o out/HeroProxy/HeroProxy.exe ./cmd/heroproxy
+          cp install.ps1 get-windivert.ps1 README.md out/HeroProxy/
+          (cd out && zip -qr HeroProxy-windows-x64.zip HeroProxy && rm -r HeroProxy)
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$flags" -o out/heroproxy-linux-$arch ./cmd/heroproxy
+          done
+          (cd out && sha256sum * > SHA256SUMS)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-$GITHUB_SHA" out/* --target "$GITHUB_SHA" --latest \
+            --title "HeroProxy $(date -u +%Y.%m.%d) (${GITHUB_SHA::7})" \
+            --notes "$(git log -1 --format=%B)"
+      - name: Keep the ten newest builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[10:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done
